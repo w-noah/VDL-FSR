@@ -1,0 +1,22 @@
+name: check-win
+
+on:
+  push:
+    branches: ["ds-parity"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "."
+      - name: cargo check
+        run: cargo check --locked -p larp-hle -p larp
+        env:
+          CARGO_NET_RETRY: "5"
