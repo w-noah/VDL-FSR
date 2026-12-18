@@ -245,10 +245,15 @@ foreach ($name in $gameExes.Keys) {
 }
 Assert-BuildId 'vdl-fsr-launcher.exe' ([IO.File]::ReadAllBytes($launcherExe)) $buildId
 
-# No replacement shaders in this repository or its release: the launcher and play.ps1 download
-# VODKA v0.6.1's own (scripts/shader-pack.sha256 lists them). Only that list is shipped.
+# No replacement shaders live in this repository: the pack comes from the upstream release
+# (-ShaderPack). Only the suffixes this engine reads are shipped (a `.dxil` container with its
+# `.views` and `.interface` declarations); upstream packs also carry `.cbvs` / `.srvs` /
+# `.tsrvs` / `.tuavs` files, which both the upstream and this build refuse, so they stay out.
+# The list below is regenerated from the pack, so scripts\shader-pack.sha256 always matches the
+# files that shipped and the launcher's "foreign files" check has nothing to report.
 $shaderFiles = @(if ($ShaderPack) {
-    Get-ChildItem -LiteralPath $ShaderPack -File | Where-Object { $_.Name -match '^[0-9a-z.]+$' }
+    Get-ChildItem -LiteralPath $ShaderPack -File |
+        Where-Object { $_.Name -match '^[0-9a-f]{16}\.(vertex|pixel|compute|mesh)\.(dxil|views|interface)$' }
 })
 
 
@@ -261,6 +266,16 @@ $stage = Join-Path $dist ('.release-' + [guid]::NewGuid().ToString('N') + '.part
 $payload = Join-Path $stage $package
 $backup = Join-Path $stage 'previous'
 $makensis = if (-not $SkipInstaller) { Find-Makensis } else { $null }
+
+# The pack's manifest, rebuilt from the files being shipped (sorted, CRLF, two spaces).
+$shaderManifest = $null
+if ($shaderFiles.Count -gt 0) {
+    $shaderManifest = Join-Path $stage 'shader-pack.sha256'
+    $lines = $shaderFiles | Sort-Object Name | ForEach-Object {
+        '{0}  {1}' -f (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant(), $_.Name
+    }
+    [IO.File]::WriteAllText($shaderManifest, (($lines -join "`r`n") + "`r`n"))
+}
 
 $rootFiles = @('vdl-fsr.exe', 'vdl-fsr-znver5.exe', 'vdl-fsr-launcher.exe', 'LICENSE', 'README.md', 'README.zh-CN.md', 'CHANGELOG.md', 'play.ps1')
 $subfolders = @{
@@ -275,7 +290,7 @@ $copies = [ordered]@{
     'play.ps1' = 'scripts\play.ps1'
     'CHANGELOG.md' = 'CHANGELOG.md'
     'scripts/get-runtimes.ps1' = 'scripts\get-runtimes.ps1'
-    'scripts/shader-pack.sha256' = 'scripts\shader-pack.sha256'
+    'scripts/shader-pack.sha256' = $(if ($shaderManifest) { $shaderManifest } else { 'scripts\shader-pack.sha256' })
     'licenses/D3D12MA-LICENSE.txt' = 'crates\larp-gpu\d3d12ma\LICENSE.txt'
     'licenses/D3D12MA-NOTICES.txt' = 'crates\larp-gpu\d3d12ma\NOTICES.txt'
     'licenses/VI-Ultrawide-CREDITS.txt' = 'crates\larp-ultrawide\CREDITS.txt'
