@@ -138,7 +138,7 @@ export function syncSettingsCounts(): void {
 
 function decorateRow(row: HTMLElement, key: string): void {
   const cell = row.querySelector<HTMLElement>('.setting-control-cell')
-  if (!cell || ['desktopShortcut', 'version', 'importSaves'].includes(key)) return
+  if (!cell || ['desktopShortcut', 'version', 'importSaves', 'nrEnabled'].includes(key)) return
   const existing = cell.querySelector<HTMLButtonElement>('.revert-btn')
   if (existing) {
     if (key !== 'frame_generator' || !state.hardwarePending) existing.disabled = false

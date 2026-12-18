@@ -2,7 +2,7 @@
 
 [English](README.md) · **简体中文**
 
-面向 **AMD Radeon 显卡** 的 Xbox Series 兼容层与启动器：在 Windows PC 上运行你自备的 Xbox Series 版本游戏，集成 **FSR 4 超分**、**XeSS 2× / 3× / 4× 帧生成**、**XeFGPacing 多帧节拍控制**，以及 F9 性能面板与 F10 游戏内设置菜单。
+面向 **AMD Radeon 显卡** 的 Xbox Series 兼容层与启动器：在 Windows PC 上运行你自备的 Xbox Series 版本游戏，集成 **FSR 4 超分**、**XeSS 2× / 3× 帧生成**、**XeFGPacing 多帧节拍控制**，以及 F9 性能面板与 F10 游戏内设置菜单。
 
 > **需要自备游戏副本。** 本仓库只包含源码、工具与文档，不包含游戏本体、游戏素材、存档、缓存、专有 SDK 二进制或反作弊绕过。本项目与游戏开发商/发行商及 AMD / Intel / NVIDIA 无隶属关系。
 
@@ -11,8 +11,8 @@
 ## 为什么选择 VDL-FSR
 
 - **AMD 单链路简化配置**：超分自动选型。RX 9000 使用 FSR 4 FP8；RX 7000 / 6000 在驱动达标时使用 FSR 4 INT8，否则自动回退 FSR 3.1.6。
-- **XeSS 3× / 4× 帧生成**：对 `libxess_fg.dll 1.3.1.78` 做内存多帧解锁，并加入 XeFGPacing 节拍调度，避免生成帧突发导致“数值 3×/4×、体感 1×”。
-- **F10 运行中热切换**：XeSS 帧生成运行中可在 **2× / 3× / 4× / 关闭** 之间即时切换，无需重启；帧生成技术（FSR 4 / XeSS）切换仍需重启生效。
+- **XeSS 3× 帧生成**：对 `libxess_fg.dll 1.3.1.78` 做内存多帧解锁，并加入 XeFGPacing 节拍调度，避免生成帧突发导致“数值 3×、体感 1×”。
+- **F10 运行中热切换**：XeSS 帧生成运行中可在 **2× / 3× / 关闭** 之间即时切换，无需重启；帧生成技术（FSR 4 / XeSS）切换仍需重启生效。
 - **RX 7000 及更早系列强制 XeSS**：启动器中 FSR 4 补帧选项置灰并显示黄色说明；RX 9000 可选 FSR 4 或 XeSS。
 - **稳定性与画质修复**：F10 关闭帧生成崩溃（0x887A0006）、启动光追 `ExecuteIndirect` 崩溃、车玻璃闪烁、雨滴缺失、夜间灯光/玻璃条纹、显存分页保护等。
 - **界面与体验**：F9 性能座舱、F10 主机控制台、GPU/CPU/显存遥测、13 种启动器语言（默认英文）、游戏内中英文覆盖层。
@@ -37,11 +37,11 @@
 
 | 显卡 | 超分 | 帧生成 | 最高倍率 |
 | --- | --- | --- | --- |
-| RX 9000（RDNA 4） | FSR 4 FP8 | FSR 4 帧生成（默认）或 XeSS | FSR 4：2× · XeSS：4× |
-| RX 7000 / 6000 | 支持时 FSR 4 INT8，否则 FSR 3.1.6 | 仅 XeSS | 4× |
-| 更早 Radeon | 支持时 FSR 3.1.6 | 仅 XeSS | 4× |
+| RX 9000（RDNA 4） | FSR 4 FP8 | FSR 4 帧生成（默认）或 XeSS | FSR 4：2× · XeSS：3× |
+| RX 7000 / 6000 | 支持时 FSR 4 INT8，否则 FSR 3.1.6 | 仅 XeSS | 3× |
+| 更早 Radeon | 支持时 FSR 3.1.6 | 仅 XeSS | 3× |
 
-> **XeSS 3× / 4× 要求：** `xess\libxess_fg.dll` 必须为 **1.3.1.78**（Intel XeSS SDK 3.0.2）。其他版本校验不通过会自动回退 2×。XeSS 需在启动时开启以创建交换链；启动后可在 F10 中实时切换 关闭 / 2× / 3× / 4×。
+> **XeSS 3× 要求：** `xess\libxess_fg.dll` 必须为 **1.3.1.78**（Intel XeSS SDK 3.0.2）。其他版本校验不通过会自动回退 2×。XeSS 需在启动时开启以创建交换链；启动后可在 F10 中实时切换 关闭 / 2× / 3×。
 
 ### 游戏内按键
 
@@ -84,7 +84,7 @@ cargo build --release --manifest-path src-tauri/Cargo.toml
 
 - `crates/larp-gpu/src/xeunlock.rs` — `libxess_fg.dll 1.3.1.78` 内存多帧解锁（含 PE/字节校验与失败回滚）
 - `crates/larp-gpu/src/xepacing.rs` — XeFGPacing 调度与墙钟回退
-- `crates/larp-gpu/src/xefg.rs` — XeSS 帧生成与 2× / 3× / 4× / 关闭热切换
+- `crates/larp-gpu/src/xefg.rs` — XeSS 帧生成与 2× / 3× / 关闭热切换
 - `launcher/src/` — 启动器界面与多语言
 - `scripts/verify-xess-rx7000.ps1` — 从日志验证 RX 7000 及更早系列 XeSS 换链是否生效
 - `scripts/test-xess-rx7000-sim.ps1` — 验证脚本自测
@@ -95,11 +95,11 @@ cargo build --release --manifest-path src-tauri/Cargo.toml
 
 **免费吗？** 永久免费使用、传播和转发，禁止任何形式的付费售卖、付费群或付费下载。
 
-**为什么 FSR 4 没有 3× / 4×？** 当前 FSR 4 帧生成上限为 2×；3×/4× 走 XeSS 路径，且要求 `libxess_fg.dll 1.3.1.78`。选择 FSR 4 时启动器会自动禁用 3×/4× 并回退 2×。
+**为什么 FSR 4 没有 3×？** 当前 FSR 4 帧生成上限为 2×；3× 走 XeSS 路径，且要求 `libxess_fg.dll 1.3.1.78`。选择 FSR 4 时启动器会自动禁用 3× 并回退 2×。
 
-**XeSS 3× / 4× 日志显示 3× 但体感还是一倍？** 0.4.0 已加入 XeFGPacing 节拍控制。开启 3× 进游戏后查看 `logs\launcher.log` 中的 `XeFG pacing:` 统计。
+**XeSS 3× 日志显示 3× 但体感还是一倍？** 0.4.0 已加入 XeFGPacing 节拍控制。开启 3× 进游戏后查看 `logs\launcher.log` 中的 `XeFG pacing:` 统计。
 
-**为什么切换帧生成技术需要重启？** FSR 4 和 XeSS 使用不同的交换链路径。XeSS 已开启时，2× / 3× / 4× / 关闭可以运行中热切换；FSR 4 与 XeSS 之间切换下次启动生效。
+**为什么切换帧生成技术需要重启？** FSR 4 和 XeSS 使用不同的交换链路径。XeSS 已开启时，2× / 3× / 关闭可以运行中热切换；FSR 4 与 XeSS 之间切换下次启动生效。
 
 **为什么默认是英文？** 启动器默认语言为英文，可在 设置 → 语言 中切换为简体中文、繁體中文或其他语言。
 

@@ -14,6 +14,44 @@ pub struct Hardware {
     pub driver: Option<String>,
 }
 
+/// The game's memory tuning turned on by default on an RDNA 4 card: the
+/// kept mip textures trimmed in steps with small ones last
+/// (`LARP_SMART_TRIM`), and fine ones unseen for a second dropped early
+/// (`LARP_VIEW_RESIDENCY`). From the jaxe fork, which turns them on for
+/// RDNA 4 only. A value the player set in their environment wins.
+pub const RDNA4_MEMORY_ENV: &[(&str, &str)] = &[("LARP_SMART_TRIM", "1"), ("LARP_VIEW_RESIDENCY", "1")];
+
+/// Whether the adapter is an AMD RDNA 4 card: AMD's vendor ID and a name of
+/// the RX 9000 series ("Radeon RX 9070 XT", "RX 9060 XT") or of the
+/// workstation R9000 series ("Radeon AI PRO R9700").
+pub fn is_rdna4(vendor_id: Option<u32>, gpu: Option<&str>) -> bool {
+    if vendor_id != Some(0x1002) {
+        return false;
+    }
+    let Some(gpu) = gpu else { return false };
+    let upper = gpu.to_ascii_uppercase();
+    // "RX" or "R" then optional spaces, then 9 and three more digits.
+    let series = |prefix: &str| {
+        upper.match_indices(prefix).any(|(at, _)| {
+            let before_ok = upper[..at].chars().next_back().is_none_or(|c| !c.is_ascii_alphanumeric());
+            let rest = upper[at + prefix.len()..].trim_start();
+            let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+            before_ok && digits.len() == 4 && digits.starts_with('9')
+        })
+    };
+    series("RX") || series("R")
+}
+
+/// The RDNA 4 memory defaults that `already_set` (the launcher's own
+/// environment) does not set.
+pub fn rdna4_memory_defaults(already_set: impl Fn(&str) -> bool) -> Vec<(&'static str, &'static str)> {
+    RDNA4_MEMORY_ENV
+        .iter()
+        .copied()
+        .filter(|(key, _)| !already_set(key))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

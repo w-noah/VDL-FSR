@@ -1284,6 +1284,17 @@ pub fn compile_slots(max: usize) -> usize {
     make::effective_compile_slots(max, crate::host::available_commit_headroom())
 }
 
+/// AMD compiler default worker cap: 8, or 12 on a 16+ logical-processor CPU
+/// with at least 32 GiB RAM (`make::amd_worker_cap`).
+pub fn amd_worker_cap(logical: usize, ram_gib: Option<u64>) -> usize {
+    make::amd_worker_cap(logical, ram_gib)
+}
+
+/// Total physical RAM in GiB when known (`make::total_ram_gib`).
+pub fn total_ram_gib() -> Option<u64> {
+    make::total_ram_gib()
+}
+
 /// Whether the program `hash` (16 hex digits) is one a run leaves out on this
 /// host because the driver's compiler crashes on it (`make::left_out_on_amd`):
 /// an offline warm of the cache leaves it out too.

@@ -160,13 +160,13 @@ struct Look {
 
 static LOOK: Mutex<Look> = Mutex::new(Look { frame: 0, at: None, figures: None, heaps: 0, placed: 0 });
 
-/// The figures of this frame and the streamed textures' heaps' bytes at the
-/// look that gave them; the system is asked at the first call of a frame
-/// (and after [`HELD`] where none begins). `None`: the system reports none.
-fn look() -> (Option<Figures>, u64) {
+/// Keep the sampled usage and texture heap size together with the bytes
+/// admitted by [`may_place`] since that sample. Refresh on the first call
+/// each frame or after [`HELD`] if no frame begins.
+fn look() -> (Option<Figures>, u64, u64) {
     let mut l = LOOK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     refresh_look(&mut l);
-    (l.figures, l.heaps)
+    (l.figures, l.heaps, l.placed)
 }
 
 fn refresh_look(l: &mut Look) {
@@ -548,13 +548,17 @@ pub fn texture_drop_status() -> String {
     }
 }
 
-/// Whether the streamed textures' heaps may grow by `bytes`: the use, with
-/// what those heaps grew by since the frame's look, stays at or under the
-/// target. With no figures, they may.
+/// Include both heap growth and copies admitted since the last usage
+/// sample. Without a sample, allow the texture heaps to grow.
 pub(crate) fn may_grow(bytes: u64) -> bool {
-    let (Some(f), at_look) = look() else { return true };
+    let (Some(f), at_look, placed) = look() else { return true };
+    let placed = if crate::perf_flags::grow_counts_copies() { placed } else { 0 };
     let grown = crate::texheap::bytes().map_or(0, |[heaps, _]| heaps.saturating_sub(at_look));
-    f.used + grown + bytes <= f.target()
+    growth_fits(f, placed, grown, bytes)
+}
+
+fn growth_fits(f: Figures, placed: u64, grown: u64, bytes: u64) -> bool {
+    u128::from(f.used) + u128::from(placed) + u128::from(grown) + u128::from(bytes) <= u128::from(f.target())
 }
 
 /// Whether a copy of title memory of `bytes` may be made in the card's

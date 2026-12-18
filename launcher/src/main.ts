@@ -32,6 +32,7 @@ import {
   runRuntimeAction,
 } from './pages/system'
 import { changePath, pickPath, refreshReady } from './paths'
+import { refreshNrState, setNrEnabled } from './nr'
 import { refreshSettings, saveConfig, saveTitleSetting } from './persistence'
 import { el, formatTimestamp, isRx9000, settingValue } from './render'
 import { beginPreparation, finishPreparation } from './preparation'
@@ -116,6 +117,15 @@ function wireEvents(): void {
         await runRuntimeAction(button.dataset.runtime, button.dataset.package)
       } else if (button.dataset.openRuntimeFolder !== undefined) {
         await openRuntimeFolder(button.dataset.openRuntimeFolder)
+      } else if (button.dataset.nrToggle) {
+        if (!state.nrDepsReady) return
+        const want = button.dataset.nrToggle === 'on'
+        if (want !== state.nrEnabled) {
+          await setNrEnabled(want)
+          if (state.tab === 'Play') updateQuickGraphics()
+          else if (state.tab === 'Settings') drawSettingsTabContent()
+          else if (state.tab === 'System') renderPane()
+        }
       } else if (button.dataset.segKind && button.dataset.segKey && button.dataset.segValue !== undefined) {
         const kind = button.dataset.segKind
         const key = button.dataset.segKey
@@ -243,6 +253,7 @@ function wireEvents(): void {
   window.addEventListener('focus', () => {
     if (state.tab === 'Mods') void refreshMods()
     void refreshSettings()
+    void syncNrState()
   })
 
   // Vertical mouse wheel over the settings category strip scrolls it sideways.
@@ -257,6 +268,7 @@ function wireEvents(): void {
   window.setInterval(() => {
     if (!document.hidden && (state.tab === 'Settings' || state.tab === 'Play')) {
       void refreshSettings()
+      void syncNrState()
     }
   }, 2500)
 
@@ -296,6 +308,21 @@ function handleProcessStatus(payload: DiagnosticStatus): void {
   if (autoPlay) void launchProcess('play')
 }
 
+async function syncNrState(): Promise<void> {
+  const enabled = state.nrEnabled
+  const available = state.nrAvailable
+  const ready = state.nrDepsReady
+  const missing = state.nrMissing.join('|')
+  await refreshNrState()
+  if (enabled === state.nrEnabled && available === state.nrAvailable &&
+      ready === state.nrDepsReady && missing === state.nrMissing.join('|')) return
+  if (state.tab === 'Play') updateQuickGraphics()
+  else if (state.tab === 'Settings') {
+    drawSettingsTabContent()
+    syncSettingsCounts()
+  }
+}
+
 async function main(): Promise<void> {
   // Quick play can already be running or finishing as the UI opens.
   const deliverStartupStatus = await listenForProcessStatus(handleProcessStatus)
@@ -318,6 +345,7 @@ async function main(): Promise<void> {
     }),
   ])
 
+  await refreshNrState()
   wireEvents()
   renderPane()
   void syncWindowMaxState()

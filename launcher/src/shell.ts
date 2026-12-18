@@ -51,7 +51,7 @@ function getPageTitleHtml(): string {
 }
 
 function playGreetingHtml(): string {
-  return `<span class="page-title-greeting"><span>${esc(t('The launcher may not be perfect, but I hope you have fun'))}</span><span class="page-title-sign">--hajiyang</span></span>`
+  return `<span class="page-title-greeting"><span>${esc(t('The launcher may not be perfect, but I hope you have fun'))}</span><span class="page-title-sign">--HYJ</span></span>`
 }
 
 function getTopbarSubtitle(): string {
@@ -369,7 +369,7 @@ function mountShell(): void {
   app.innerHTML = `
     <div class="app-frame" id="app-frame">
       <div class="titlebar" data-tauri-drag-region>
-        <span class="titlebar-brand" data-tauri-drag-region><span class="brandmark" data-tauri-drag-region>${icons.logo}</span>VDL-FSR <span class="titlebar-brand-sub">AMD · FSR 4</span><span class="titlebar-version">0.4.0</span></span>
+        <span class="titlebar-brand" data-tauri-drag-region><span class="brandmark" data-tauri-drag-region>${icons.logo}</span>VDL-FSR <span class="titlebar-brand-sub">AMD · FSR 4</span><span class="titlebar-version">0.5.0p1</span></span>
         <div class="win-controls" role="group" aria-label="${tx('Window controls')}">
           <button type="button" class="win-btn" data-action="win-min" title="${tx('Minimize')}" aria-label="${tx('Minimize window')}">${icons.winMin}</button>
           <button type="button" class="win-btn" id="win-max-btn" data-action="win-max" title="${tx('Maximize')}" aria-label="${tx('Maximize window')}">${icons.winMax}</button>

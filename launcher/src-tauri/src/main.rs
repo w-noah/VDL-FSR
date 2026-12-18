@@ -169,6 +169,258 @@ fn save_settings(state: State<'_, Launcher>, data_dir: PathBuf, changes: Values)
     reply(config::data_dir(&data_dir).and_then(|dir| settings::save(&dir, &changes)))
 }
 
+fn nr_ini_path() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let path = exe.parent()?.join("OptiScaler.ini");
+    path.is_file().then_some(path)
+}
+
+fn ini_section_bounds(text: &str, section: &str) -> Option<(usize, usize)> {
+    let mut start = None;
+    let mut offset = 0;
+    let mut in_section = false;
+    for line in text.split_inclusive('\n') {
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') && trimmed.ends_with(']') {
+            if in_section {
+                return start.map(|s| (s, offset));
+            }
+            if trimmed[1..trimmed.len() - 1].eq_ignore_ascii_case(section) {
+                start = Some(offset + line.len());
+                in_section = true;
+            }
+        }
+        offset += line.len();
+    }
+    if in_section {
+        return start.map(|s| (s, text.len()));
+    }
+    None
+}
+
+fn nr_enabled_in(text: &str) -> Option<bool> {
+    let (start, end) = ini_section_bounds(text, "DlssNr")?;
+    for line in text[start..end].lines() {
+        let Some((key, value)) = line.split_once('=') else { continue };
+        if key.trim().eq_ignore_ascii_case("Enabled") {
+            let value = value.trim();
+            return Some(value.eq_ignore_ascii_case("true") || value == "1");
+        }
+    }
+    None
+}
+
+fn nr_set_enabled_in(text: &str, want: bool) -> Option<String> {
+    let (start, end) = ini_section_bounds(text, "DlssNr")?;
+    let body = &text[start..end];
+    let value = if want { "true" } else { "false" };
+    let mut out = String::with_capacity(text.len() + 16);
+    out.push_str(&text[..start]);
+    let mut replaced = false;
+    for line in body.split_inclusive('\n') {
+        let lf = if line.ends_with('\n') { "\n" } else { "" };
+        let without_lf = line.strip_suffix('\n').unwrap_or(line);
+        let content = without_lf.strip_suffix('\r').unwrap_or(without_lf);
+        let Some((key, _)) = content.split_once('=') else {
+            out.push_str(line);
+            continue;
+        };
+        if !replaced && key.trim().eq_ignore_ascii_case("Enabled") {
+            out.push_str("Enabled = ");
+            out.push_str(value);
+            out.push_str(lf);
+            replaced = true;
+        } else {
+            out.push_str(line);
+        }
+    }
+    if !replaced {
+        out.push_str("Enabled = ");
+        out.push_str(value);
+        out.push('\n');
+    }
+    out.push_str(&text[end..]);
+    Some(out)
+}
+
+fn nr_sync_hotkey_in(text: &str, enabled: bool) -> Option<String> {
+    let want = if enabled { "0x7A" } else { "0x87" };
+    ini_set_in(text, "DlssNr", "ToggleKey", want)
+}
+
+/// Writes a key inside an existing INI section, adding the key if missing.
+fn ini_set_in(text: &str, section: &str, key: &str, want: &str) -> Option<String> {
+    let (start, end) = ini_section_bounds(text, section)?;
+    let body = &text[start..end];
+    let current = body.lines().find_map(|line| {
+        let (name, value) = line.split_once('=')?;
+        name.trim().eq_ignore_ascii_case(key).then(|| value.trim().to_string())
+    });
+    if current.as_deref() == Some(want) {
+        return Some(text.to_string());
+    }
+    let mut out = String::with_capacity(text.len() + 24);
+    out.push_str(&text[..start]);
+    let mut replaced = false;
+    for line in body.split_inclusive('\n') {
+        let lf = if line.ends_with('\n') { "\n" } else { "" };
+        let without_lf = line.strip_suffix('\n').unwrap_or(line);
+        let content = without_lf.strip_suffix('\r').unwrap_or(without_lf);
+        let Some((name, _)) = content.split_once('=') else {
+            out.push_str(line);
+            continue;
+        };
+        if !replaced && name.trim().eq_ignore_ascii_case(key) {
+            out.push_str(key);
+            out.push_str(" = ");
+            out.push_str(want);
+            out.push_str(lf);
+            replaced = true;
+        } else {
+            out.push_str(line);
+        }
+    }
+    if !replaced {
+        out.push_str(key);
+        out.push_str(" = ");
+        out.push_str(want);
+        out.push('\n');
+    }
+    out.push_str(&text[end..]);
+    Some(out)
+}
+
+/// Keeps AMD-NR's native F12 menu and its own notices hidden so the player
+/// only sees the runner's F10 status bars and prompts.
+fn nr_hide_native_in(text: &str) -> String {
+    let mut out = text.to_string();
+    for (section, key, value) in [
+        ("Menu", "ShortcutKey", "0"),
+        ("Menu", "OverlayMenuNotice", "false"),
+        ("Menu", "DisableSplash", "true"),
+        ("DlssNr", "AmdNrRunningNotice", "false"),
+    ] {
+        if let Some(updated) = ini_set_in(&out, section, key, value) {
+            out = updated;
+        }
+    }
+    out
+}
+
+/// AMD-NR is mounted through its `winmm.dll` proxy next to the runner. When
+/// Neural Rendering is off the launcher parks that file as `winmm.dll.nr`, so
+/// the game starts with no AMD-NR hooks, hooks files or notices at all.
+fn nr_sync_mount_in(dir: &Path, enabled: bool) -> Result<()> {
+    let proxy = dir.join("winmm.dll");
+    let parked = dir.join("winmm.dll.nr");
+    if enabled {
+        if !proxy.is_file() && parked.is_file() {
+            fs::rename(&parked, &proxy)
+                .with_context(|| format!("Restoring {}", proxy.display()))?;
+        }
+    } else if proxy.is_file() {
+        if parked.is_file() {
+            fs::remove_file(&parked).with_context(|| format!("Replacing {}", parked.display()))?;
+        }
+        fs::rename(&proxy, &parked)
+            .with_context(|| format!("Moving {} aside", proxy.display()))?;
+    }
+    Ok(())
+}
+
+fn nr_sync_mount(dir: &Path, enabled: bool) {
+    if let Err(error) = nr_sync_mount_in(dir, enabled) {
+        eprintln!("nr: could not sync winmm.dll mount (enabled={enabled}): {error:#}");
+    }
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct NrStatus {
+    supported: bool,
+    ready: bool,
+    enabled: bool,
+    missing: Vec<String>,
+}
+
+#[tauri::command]
+fn nr_status() -> Reply<NrStatus> {
+    reply((|| {
+        if !cfg!(windows) {
+            return Ok(NrStatus {
+                supported: false,
+                ready: false,
+                enabled: false,
+                missing: Vec::new(),
+            });
+        }
+        let exe = std::env::current_exe().context("Could not locate the launcher")?;
+        let dir = exe.parent().context("Could not locate the runtime folder")?;
+        let (ready, missing) = runtimes::nr_dependency_status(dir);
+        let enabled = nr_ini_path()
+            .and_then(|path| {
+                let text = fs::read_to_string(&path).ok()?;
+                let enabled = nr_enabled_in(&text)?;
+                let synced =
+                    nr_hide_native_in(&nr_sync_hotkey_in(&text, enabled).unwrap_or(text.clone()));
+                if synced != text {
+                    let _ = fs::write(&path, synced);
+                }
+                if let Some(dir) = path.parent() {
+                    nr_sync_mount(dir, enabled);
+                }
+                Some(enabled)
+            })
+            .unwrap_or(false);
+        Ok(NrStatus {
+            supported: true,
+            ready,
+            enabled,
+            missing,
+        })
+    })())
+}
+
+#[tauri::command]
+fn nr_enabled() -> Reply<bool> {
+    reply((|| {
+        let path = nr_ini_path().context("OptiScaler.ini was not found next to the launcher")?;
+        let text = fs::read_to_string(&path).with_context(|| format!("Reading {}", path.display()))?;
+        let enabled = nr_enabled_in(&text).context("OptiScaler.ini has no [DlssNr] Enabled setting")?;
+        let synced = nr_hide_native_in(&nr_sync_hotkey_in(&text, enabled).unwrap_or(text.clone()));
+        if synced != text {
+            let _ = fs::write(&path, synced);
+        }
+        if let Some(dir) = path.parent() {
+            nr_sync_mount(dir, enabled);
+        }
+        Ok(enabled)
+    })())
+}
+
+#[tauri::command]
+fn set_nr_enabled(enabled: bool) -> Reply<bool> {
+    reply((|| {
+        let path = nr_ini_path().context("OptiScaler.ini was not found next to the launcher")?;
+        if let Some(dir) = path.parent() {
+            let (ready, _) = runtimes::nr_dependency_status(dir);
+            ensure!(
+                ready,
+                "Install the AMD Neural Rendering dependencies from the Runtimes page first."
+            );
+        }
+        let text = fs::read_to_string(&path).with_context(|| format!("Reading {}", path.display()))?;
+        let updated = nr_set_enabled_in(&text, enabled)
+            .context("OptiScaler.ini has no [DlssNr] section")?;
+        let updated = nr_hide_native_in(&nr_sync_hotkey_in(&updated, enabled).unwrap_or(updated));
+        fs::write(&path, updated).with_context(|| format!("Writing {}", path.display()))?;
+        if let Some(dir) = path.parent() {
+            nr_sync_mount(dir, enabled);
+        }
+        Ok(enabled)
+    })())
+}
+
 #[tauri::command]
 async fn start_process(
     app: AppHandle,
@@ -210,6 +462,13 @@ fn guarded_start(
         Some(config) => config,
         None => reply(Config::load(&state.base))?,
     };
+    if let Some(path) = nr_ini_path() {
+        if let Ok(text) = fs::read_to_string(&path) {
+            if let (Some(enabled), Some(dir)) = (nr_enabled_in(&text), path.parent()) {
+                nr_sync_mount(dir, enabled);
+            }
+        }
+    }
     start(config)
 }
 
@@ -455,6 +714,9 @@ fn main() {
             shortcut::remove_desktop_shortcut,
             load_settings,
             save_settings,
+            nr_status,
+            nr_enabled,
+            set_nr_enabled,
             start_process,
             stop_process,
             diagnostics::build_diagnostics,

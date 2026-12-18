@@ -136,6 +136,8 @@ pub struct MenuRow {
     pub selected: bool,
     /// While a value is being chosen: drawn as a ‹ value › pill.
     pub editing: bool,
+    /// Drawn dimmed and non-interactive (feature unavailable for this run).
+    pub disabled: bool,
     /// The tinted badge at the right edge (text, tone).
     pub badge: Option<(String, Tone)>,
     pub slider: Option<MenuSlider>,
@@ -244,6 +246,8 @@ pub(crate) struct PerfCard {
     pub pools: Vec<PoolRow>,
     pub shared: Option<String>,
     pub build: Vec<BuildRow>,
+    /// Whether Neural Rendering is actually producing output this run.
+    pub nr_running: bool,
 }
 
 /// The frosted pipeline-compilation banner shown at the top of the output.
@@ -258,15 +262,35 @@ pub struct ProgressCard {
     pub version: String,
 }
 
+/// Accent of the layer's own top notice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoteAccent {
+    Brand,
+    On,
+    Off,
+    Info,
+}
+
+/// A short frosted notice shown at the top centre (splash, NR running, NR
+/// toggle). Matches the F9/F10 frosted-card style.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NoteCard {
+    pub title: String,
+    pub detail: String,
+    pub tag: String,
+    pub accent: NoteAccent,
+}
+
 /// What a place holds: a grid panel (an older banner or console), a frosted
-/// performance card, a frosted settings console, or the frosted compilation
-/// banner.
+/// performance card, a frosted settings console, the frosted compilation
+/// banner, or the layer's own top notice.
 #[derive(Debug, Clone)]
 enum Content {
     Panel(Panel),
     Perf(PerfCard),
     Menu(MenuView),
     Banner(ProgressCard),
+    Note(NoteCard),
 }
 
 /// A place a panel is drawn at, each with a panel of its own: the middle
@@ -277,9 +301,17 @@ enum Place {
     Middle = 0,
     Corner = 1,
     Top = 2,
+    BottomLeft = 3,
+    TopRight = 4,
 }
 
-const PLACES: [Place; 3] = [Place::Middle, Place::Corner, Place::Top];
+const PLACES: [Place; 5] = [
+    Place::Middle,
+    Place::Corner,
+    Place::Top,
+    Place::BottomLeft,
+    Place::TopRight,
+];
 
 /// A place's panel: whether it shows, and the panel with its number (one
 /// more at each show, over all places).
@@ -288,7 +320,7 @@ struct Slot {
     panel: Mutex<Option<(u64, Content)>>,
 }
 
-static SLOTS: [Slot; 3] = [const { Slot { shown: AtomicBool::new(false), panel: Mutex::new(None) } }; 3];
+static SLOTS: [Slot; 5] = [const { Slot { shown: AtomicBool::new(false), panel: Mutex::new(None) } }; 5];
 /// Whether any panel shows: the one thing the present reads while none does.
 static SHOWN: AtomicBool = AtomicBool::new(false);
 /// Held while a place's flag and [`SHOWN`] change together, so that one
@@ -331,6 +363,43 @@ pub fn show_menu(view: MenuView) {
 /// Shows no panel in the middle from the next present on.
 pub fn hide() {
     take_away(Place::Middle);
+}
+
+/// Where one of the layer's own notices sits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NotePlace {
+    Top,
+    BottomLeft,
+    TopRight,
+}
+
+impl NotePlace {
+    fn slot(self) -> Place {
+        match self {
+            NotePlace::Top => Place::Top,
+            NotePlace::BottomLeft => Place::BottomLeft,
+            NotePlace::TopRight => Place::TopRight,
+        }
+    }
+}
+
+/// Shows the layer's own frosted notice at `place`.
+pub fn show_note_at(place: NotePlace, card: NoteCard) {
+    put(place.slot(), Content::Note(card));
+}
+
+/// Hides the notice at `place` only if it is still a notice (not a progress
+/// banner that replaced it).
+pub fn hide_note_at(place: NotePlace) {
+    let slot = place.slot();
+    let is_note = SLOTS[slot as usize]
+        .panel
+        .lock()
+        .map(|panel| matches!(panel.as_ref(), Some((_, Content::Note(_)))))
+        .unwrap_or(false);
+    if is_note {
+        take_away(slot);
+    }
 }
 
 /// Shows `card` in the top left corner from the next present on, in place
@@ -876,7 +945,7 @@ pub fn menu_slider_column(output: (u32, u32), cursor: [f32; 2], dragging: bool) 
             cards::slider_column_at(view, lx, ly, dragging)
         }
         Content::Panel(panel) => slider_column(panel, output, cursor, dragging),
-        Content::Perf(_) | Content::Banner(_) => None,
+        Content::Perf(_) | Content::Banner(_) | Content::Note(_) => None,
     }
 }
 
@@ -1860,7 +1929,7 @@ fn raster_console(panel: &Panel, look: Look) -> Picture {
     put(&mut pixels, brand_x, tile_y + 9, "VDL-FSR", p.fg, 1);
     let version_y = tile_y + tile + 8;
     put(&mut pixels, sx + pad, version_y, "AURORA UI", p.fg_muted, 1);
-    put(&mut pixels, sx + pad, version_y + 18, "0.4.0", p.fg_subtle, 1);
+    put(&mut pixels, sx + pad, version_y + 18, "0.5.0p1", p.fg_subtle, 1);
     let divider_y = version_y + 42;
     fill(
         &mut pixels,
@@ -2154,7 +2223,7 @@ mod copy {
     use windows::Win32::Graphics::Dxgi::Common::*;
 
     use super::{
-        Content, Look, PLACES, Panel, PerfCard, Picture, Place, ProgressCard, SLOTS, Texel, cards, changed_panel,
+        Content, Look, PLACES, Panel, PerfCard, Picture, Place, ProgressCard, NoteCard, SLOTS, Texel, cards, changed_panel,
         encode, f9_alpha, f9_backdrop, menu_scale_for, perf, raster, scale, size,
     };
 
@@ -2219,7 +2288,7 @@ mod copy {
         ((dpi as f32 / 96.0 * AT_96_DPI * stretch * asked * steps).round() / steps).clamp(0.3, 4.0)
     }
 
-    static DRAWN: [Mutex<Option<Drawn>>; 3] = [const { Mutex::new(None) }; 3];
+    static DRAWN: [Mutex<Option<Drawn>>; 5] = [const { Mutex::new(None) }; 5];
 
     fn texel(format: DXGI_FORMAT) -> Option<Texel> {
         Some(match format {
@@ -2399,6 +2468,29 @@ mod copy {
             let look = Look::corner(s);
             if look.px(w + 2 * inset) <= output.width && look.px(h + 2 * inset) <= output.height {
                 let picture = cards::raster_progress(card, look);
+                return prepare_blend_upload(
+                    host,
+                    &picture,
+                    None,
+                    output.format,
+                    look.px(inset),
+                    frost_radius(s),
+                );
+            }
+            s -= 1.0 / 16.0;
+        }
+        None
+    }
+
+    pub(super) fn prepare_note(card: &NoteCard, output: Output) -> Option<Prepared> {
+        let host = crate::host::host()?;
+        let (w, h) = cards::note_logical_size(card);
+        let inset = CORNER_INSET;
+        let mut s = (((0.75f32 * super::resolution_scale(output.width, output.height) * super::font_multiplier()) * 16.0).round() / 16.0).clamp(0.3, 4.0);
+        while s > 0.3 {
+            let look = Look::corner(s);
+            if look.px(w + 2 * inset) <= output.width && look.px(h + 2 * inset) <= output.height {
+                let picture = cards::raster_note(card, look);
                 return prepare_blend_upload(
                     host,
                     &picture,
@@ -3376,9 +3468,18 @@ float4 texel(float4 at : SV_Position) : SV_Target {
                     let picture = raster(panel, look);
                     prepare_upload(host, &picture, format, texel, look.px(CORNER_INSET))?
                 }
+                (Content::Panel(_), Place::BottomLeft | Place::TopRight) => return None,
                 (Content::Banner(card), Place::Top) => prepare_banner(card, output)?,
-                (Content::Menu(_), Place::Corner | Place::Top) => return None,
-                (Content::Banner(_), Place::Corner | Place::Middle) => return None,
+                (Content::Note(card), Place::Top | Place::BottomLeft | Place::TopRight) => {
+                    prepare_note(card, output)?
+                }
+                (Content::Menu(_), Place::Corner | Place::Top | Place::BottomLeft | Place::TopRight) => {
+                    return None;
+                }
+                (Content::Banner(_), Place::Corner | Place::Middle | Place::BottomLeft | Place::TopRight) => {
+                    return None;
+                }
+                (Content::Note(_), Place::Corner | Place::Middle) => return None,
             });
             d.number = number;
         }
@@ -3398,6 +3499,8 @@ float4 texel(float4 at : SV_Position) : SV_Target {
             Place::Middle => [(width - f.Width) / 2, (height - f.Height) / 2],
             Place::Corner => [inset, inset],
             Place::Top => [(width - f.Width) / 2, inset],
+            Place::BottomLeft => [inset, height.saturating_sub(f.Height + inset)],
+            Place::TopRight => [width.saturating_sub(f.Width + inset), inset],
         };
         Some(PanelCopy {
             buffer: buffer.clone(),
@@ -3445,11 +3548,13 @@ float4 texel(float4 at : SV_Position) : SV_Target {
                 (100, 100),
             ] {
                 ask_panel_scale(asked);
-                let [menu, corner, banner] = PLACES.map(output);
+                let [menu, corner, banner, bottom_left, top_right] = PLACES.map(output);
                 assert_eq!(corner.panel_percent, Some(kept));
                 assert_eq!(corner == original[1], kept == 85);
                 assert_eq!(menu, original[0]);
                 assert_eq!(banner, original[2]);
+                assert_eq!(bottom_left, original[3]);
+                assert_eq!(top_right, original[4]);
             }
         }
 

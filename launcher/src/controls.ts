@@ -153,6 +153,24 @@ export const launchFields: LaunchFieldMeta[] = [
     control: 'toggle',
   },
   {
+    key: 'rx9000MemoryTuning',
+    label: 'Memory tuning (RX 9000)',
+    description: 'On by default for RX 9000 (RDNA 4): trims kept textures in steps with small ones kept last, and drops fine textures unseen for a second early (LARP_SMART_TRIM, LARP_VIEW_RESIDENCY).',
+    control: 'toggle',
+  },
+  {
+    key: 'pipelineWorkers',
+    label: 'Shader compile process limit',
+    description: 'Caps how many pipeline compilers run at once. Auto uses 8, or 12 on 16+ thread CPUs with 32 GB+ RAM; 16 is faster but AMD\'s amdxc64 may be unstable with too many. An explicit LARP_PIPELINE_WORKERS environment variable still overrides this.',
+    control: 'select',
+    choices: [
+      ['auto', 'Auto'],
+      ['8', '8'],
+      ['12', '12'],
+      ['16', '16'],
+    ],
+  },
+  {
     key: 'ultrawide',
     label: 'Ultrawide',
     description: '',
@@ -378,6 +396,8 @@ export const advancedEngineFields: string[] = [
   'cardBudget',
   'keptMipsMb',
   'dstorageCacheGb',
+  'rx9000MemoryTuning',
+  'pipelineWorkers',
   'scaling_mode',
   'taa',
   'motion_blur_limit',

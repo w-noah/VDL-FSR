@@ -108,6 +108,8 @@ pub struct LaunchOptions {
     pub ds_lightbar: String,
     pub ds_haptics: bool,
     pub dstorage_cache_gb: Option<u64>,
+    pub rx9000_memory_tuning: bool,
+    pub pipeline_workers: String,
 }
 
 impl Default for LaunchOptions {
@@ -142,6 +144,8 @@ impl Default for LaunchOptions {
             ds_lightbar: "dynamic".into(),
             ds_haptics: true,
             dstorage_cache_gb: None,
+            rx9000_memory_tuning: true,
+            pipeline_workers: "auto".into(),
         }
     }
 }

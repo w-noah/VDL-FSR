@@ -191,6 +191,26 @@ pub(super) fn build(
     };
     child.env("LARP_SHADER_REPLACE", dir);
     let launch = &config.launch;
+    // RX 9000 (RDNA 4): the memory tuning on by default (`hardware::RDNA4_MEMORY_ENV`).
+    // A value in the player's own environment is left as it is, and the
+    // setting's own switch still turns the defaults off.
+    if kind == Kind::Play && launch.rx9000_memory_tuning {
+        let hardware = crate::hardware::detect();
+        if crate::hardware::is_rdna4(hardware.vendor_id, hardware.gpu.as_deref()) {
+            for (key, value) in
+                crate::hardware::rdna4_memory_defaults(|key| std::env::var_os(key).is_some())
+            {
+                child.env(key, value);
+            }
+        }
+    }
+    // Shader compile process limit chosen in the launcher. An explicit
+    // LARP_PIPELINE_WORKERS in the player's environment still wins.
+    if std::env::var_os("LARP_PIPELINE_WORKERS").is_none()
+        && matches!(launch.pipeline_workers.as_str(), "8" | "12" | "16")
+    {
+        child.env("LARP_PIPELINE_WORKERS", &launch.pipeline_workers);
+    }
     if kind == Kind::Shaders {
         // Match the screen effects selected during play without requiring a writable profile.
         if paths.data_dir.is_absolute() {

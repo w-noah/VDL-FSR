@@ -59,7 +59,8 @@ const WHEN_AT: u16 = 43;
 const ABOUT_ROWS: usize = 3;
 const PAGES: [Page; 2] = [Page::Picture, Page::Untested];
 const CONTROLS_PAGE: usize = 2;
-const PAGE_COUNT: usize = 3;
+const NR_PAGE: usize = 3;
+const PAGE_COUNT: usize = 4;
 
 const AIM_SENS_STEPS: &[f32] = &[
     0.0004, 0.0006, 0.0008, 0.0010, 0.0012, 0.0015, 0.0018, 0.0022, 0.0026, 0.0030, 0.0040, 0.0050,
@@ -102,6 +103,596 @@ fn control_rows() -> Vec<ControlRow> {
     }
     rows.push(ControlRow::ResetDefaults);
     rows
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NrRow {
+    Enabled,
+    Model,
+    SmallLayers,
+    Optimized,
+    ResolutionScale,
+    FollowInputRes,
+    Style,
+    Intensity,
+    Passes,
+    ResidualIntensity,
+    ResidualLimit,
+    TemporalStability,
+    Look,
+    LookMode,
+    Sharpness,
+    FaceDetail,
+    SkinProtection,
+    SkinIndependent,
+    StyleGrade,
+    StyleGradeAccel,
+    Preprocess,
+    Passthrough,
+    Placement,
+    Backend,
+}
+
+const NR_ROWS: [NrRow; 24] = [
+    NrRow::Enabled,
+    NrRow::Model,
+    NrRow::SmallLayers,
+    NrRow::Optimized,
+    NrRow::ResolutionScale,
+    NrRow::FollowInputRes,
+    NrRow::Style,
+    NrRow::Intensity,
+    NrRow::Passes,
+    NrRow::ResidualIntensity,
+    NrRow::ResidualLimit,
+    NrRow::TemporalStability,
+    NrRow::Look,
+    NrRow::LookMode,
+    NrRow::Sharpness,
+    NrRow::FaceDetail,
+    NrRow::SkinProtection,
+    NrRow::SkinIndependent,
+    NrRow::StyleGrade,
+    NrRow::StyleGradeAccel,
+    NrRow::Preprocess,
+    NrRow::Passthrough,
+    NrRow::Placement,
+    NrRow::Backend,
+];
+
+type NrChoice = (&'static str, &'static str, &'static str);
+
+const NR_ENABLED: [NrChoice; 2] = [("false", "关闭", "Off"), ("true", "开启", "On")];
+const NR_MODEL: [NrChoice; 4] = [
+    ("0", "Small FP8（快速）", "Small FP8 (fast)"),
+    ("1", "Small FP8 优化", "Small FP8 Optimized"),
+    ("2", "Full（Silver Aardwold）", "Full (Silver Aardwold)"),
+    ("3", "Full 优化 INT4", "Full Optimized INT4"),
+];
+const NR_SMALL_LAYERS: [NrChoice; 4] = [
+    ("auto", "自动（质量）", "Auto (Quality)"),
+    ("0", "质量", "Quality"),
+    ("2", "性能", "Performance"),
+    ("3", "超级性能", "Ultra Performance"),
+];
+const NR_RES_SCALE: [NrChoice; 5] = [
+    ("1.00", "100% 超清", "100% Ultra"),
+    ("0.85", "85% 质量", "85% Quality"),
+    ("0.75", "75% 均衡", "75% Balanced"),
+    ("0.67", "67% 性能", "67% Performance"),
+    ("0.50", "50% 超级性能", "50% Ultra Perf"),
+];
+const NR_INTENSITY: [NrChoice; 4] = [
+    ("auto", "自动", "Auto"),
+    ("0.50", "0.50", "0.50"),
+    ("0.75", "0.75", "0.75"),
+    ("1.00", "1.00", "1.00"),
+];
+const NR_PASSES: [NrChoice; 4] = [
+    ("1", "1 通道", "1 pass"),
+    ("2", "2 通道", "2 passes"),
+    ("3", "3 通道", "3 passes"),
+    ("4", "4 通道", "4 passes"),
+];
+const NR_STYLE: [NrChoice; 5] = [
+    ("0", "标准", "Standard"),
+    ("1", "自然", "Natural"),
+    ("2", "电影", "Cinematic"),
+    ("3", "均衡电影", "Balanced Cinema"),
+    ("4", "完整 N 观感", "Full N Look"),
+];
+const NR_LOOK: [NrChoice; 2] = [
+    ("0", "标准 (NVIDIA)", "Standard (NVIDIA)"),
+    ("1", "AMDNR 柔和", "AMDNR soft"),
+];
+const NR_SHARPNESS: [NrChoice; 5] = [
+    ("0.00", "关闭 (0.00)", "Off (0.00)"),
+    ("0.10", "0.10", "0.10"),
+    ("0.25", "0.25", "0.25"),
+    ("0.50", "0.50", "0.50"),
+    ("0.75", "0.75", "0.75"),
+];
+const NR_RESIDUAL_INTENSITY: [NrChoice; 4] = [
+    ("auto", "自动", "Auto"),
+    ("0.50", "0.50", "0.50"),
+    ("0.75", "0.75", "0.75"),
+    ("1.00", "1.00", "1.00"),
+];
+const NR_RESIDUAL_LIMIT: [NrChoice; 4] = [
+    ("auto", "自动", "Auto"),
+    ("0.20", "0.20", "0.20"),
+    ("0.32", "0.32", "0.32"),
+    ("0.50", "0.50", "0.50"),
+];
+const NR_TEMPORAL_STABILITY: [NrChoice; 4] = [
+    ("auto", "自动", "Auto"),
+    ("0.50", "0.50", "0.50"),
+    ("0.65", "0.65", "0.65"),
+    ("0.80", "0.80", "0.80"),
+];
+const NR_ON_OFF: [NrChoice; 2] = [("false", "关", "Off"), ("true", "开", "On")];
+const NR_AUTO_ON_OFF: [NrChoice; 3] = [
+    ("auto", "自动", "Auto"),
+    ("false", "关", "Off"),
+    ("true", "开", "On"),
+];
+const NR_OPTIMIZED: [NrChoice; 4] = [
+    ("auto", "自动（质量）", "Auto (Quality)"),
+    ("0", "质量", "Quality"),
+    ("2", "性能", "Performance"),
+    ("3", "超级性能", "Ultra Performance"),
+];
+const NR_PASSTHROUGH: [NrChoice; 3] = [
+    ("auto", "自动", "Auto"),
+    ("false", "关（走 Vulkan）", "Off (Vulkan bridge)"),
+    ("true", "开（原生 D3D12）", "On (native D3D12)"),
+];
+const NR_FIXED_PLACEMENT: [NrChoice; 1] = [("", "超分之前", "Before upscaling")];
+const NR_FIXED_BACKEND: [NrChoice; 1] = [("", "Mochizuki", "Mochizuki")];
+
+fn nr_choices(row: NrRow) -> &'static [NrChoice] {
+    match row {
+        NrRow::Enabled => &NR_ENABLED,
+        NrRow::Model => &NR_MODEL,
+        NrRow::SmallLayers => &NR_SMALL_LAYERS,
+        NrRow::ResolutionScale => &NR_RES_SCALE,
+        NrRow::FollowInputRes => &NR_AUTO_ON_OFF,
+        NrRow::Intensity => &NR_INTENSITY,
+        NrRow::Passes => &NR_PASSES,
+        NrRow::ResidualIntensity => &NR_RESIDUAL_INTENSITY,
+        NrRow::ResidualLimit => &NR_RESIDUAL_LIMIT,
+        NrRow::TemporalStability => &NR_TEMPORAL_STABILITY,
+        NrRow::Style => &NR_STYLE,
+        NrRow::Look => &NR_LOOK,
+        NrRow::LookMode => &NR_AUTO_ON_OFF,
+        NrRow::Sharpness => &NR_SHARPNESS,
+        NrRow::FaceDetail | NrRow::SkinProtection | NrRow::SkinIndependent => &NR_ON_OFF,
+        NrRow::Optimized => &NR_OPTIMIZED,
+        NrRow::StyleGrade | NrRow::StyleGradeAccel | NrRow::Preprocess => &NR_AUTO_ON_OFF,
+        NrRow::Passthrough => &NR_PASSTHROUGH,
+        NrRow::Placement => &NR_FIXED_PLACEMENT,
+        NrRow::Backend => &NR_FIXED_BACKEND,
+    }
+}
+
+fn nr_key(row: NrRow) -> Option<&'static str> {
+    match row {
+        NrRow::Enabled => Some("Enabled"),
+        NrRow::Model => Some("MochiModel"),
+        NrRow::SmallLayers => Some("MochiSmallOptimizedLayers"),
+        NrRow::ResolutionScale => Some("MochiResolutionScale"),
+        NrRow::FollowInputRes => Some("MochiFollowInputRes"),
+        NrRow::Intensity => Some("MochiIntensity"),
+        NrRow::Passes => Some("MochiPasses"),
+        NrRow::ResidualIntensity => Some("AmdResidualIntensity"),
+        NrRow::ResidualLimit => Some("AmdResidualLimit"),
+        NrRow::TemporalStability => Some("AmdTemporalStability"),
+        NrRow::Style => Some("MochiStyle"),
+        NrRow::Look => Some("AmdNrLook"),
+        NrRow::LookMode => Some("MochiLookMode"),
+        NrRow::Sharpness => Some("AmdSharpness"),
+        NrRow::FaceDetail => Some("AmdFaceDetail"),
+        NrRow::SkinProtection => Some("SkinProtection"),
+        NrRow::SkinIndependent => Some("MochiSkinIndependent"),
+        NrRow::Optimized => Some("MochiOptimizedLayers"),
+        NrRow::StyleGrade => Some("MochiStyleGrade"),
+        NrRow::StyleGradeAccel => Some("MochiStyleGradeAccel"),
+        NrRow::Preprocess => Some("MochiPreprocess"),
+        NrRow::Passthrough => Some("MochiD3D12Passthrough"),
+        NrRow::Placement | NrRow::Backend => None,
+    }
+}
+
+fn nr_raw(row: NrRow) -> String {
+    if row == NrRow::Enabled {
+        return if super::nr::enabled() { "true" } else { "false" }.to_string();
+    }
+    nr_key(row)
+        .and_then(super::nr::value)
+        .unwrap_or_default()
+}
+
+fn nr_index_of(row: NrRow, raw: &str) -> Option<usize> {
+    if let Some(idx) = nr_choices(row).iter().position(|c| c.0.eq_ignore_ascii_case(raw)) {
+        return Some(idx);
+    }
+    let current: f32 = raw.trim().parse().ok()?;
+    nr_choices(row).iter().position(|c| {
+        c.0.parse::<f32>()
+            .map(|value| (value - current).abs() < 1e-4)
+            .unwrap_or(false)
+    })
+}
+
+fn nr_current_idx(row: NrRow) -> usize {
+    let raw = nr_raw(row);
+    nr_index_of(row, &raw).unwrap_or(0)
+}
+
+fn nr_choice_count(row: NrRow) -> usize {
+    nr_choices(row).len().max(1)
+}
+
+fn nr_choice_text(row: NrRow, idx: usize) -> String {
+    let Some(choice) = nr_choices(row).get(idx) else {
+        return String::new();
+    };
+    if ui_lang::in_english() { choice.2 } else { choice.1 }.to_string()
+}
+
+fn nr_value_text(row: NrRow) -> String {
+    let raw = nr_raw(row);
+    if let Some(idx) = nr_index_of(row, &raw) {
+        nr_choice_text(row, idx)
+    } else if raw.is_empty() {
+        nr_choice_text(row, 0)
+    } else {
+        raw
+    }
+}
+
+fn nr_row_view(row: NrRow) -> (&'static str, String, &'static str, &'static str) {
+    let value = nr_value_text(row);
+    match row {
+        NrRow::Enabled => (
+            ui_lang::t("神经渲染", "Neural Rendering"),
+            value,
+            ui_lang::t("立即生效", "At once"),
+            ui_lang::t(
+                "望月神经渲染总开关；确认后通过 F11 热键立即切换，无需重启；关闭时画面直通。",
+                "Master Mochizuki NR switch; applies live via the F11 toggle without restarting. Off passes the frame through.",
+            ),
+        ),
+        NrRow::Model => (
+            ui_lang::t("望月模型", "Mochizuki model"),
+            value,
+            ui_lang::t("重启生效", "Next start"),
+            ui_lang::t(
+                "望月 0.1.1 的 4 套网络：Small FP8 最快；Small 优化用 INT4；Full 更重；Full 优化 INT4 省显存。",
+                "Four Mochizuki 0.1.1 networks: Small FP8 is fastest; Small Optimized uses INT4; Full is heavier; Full INT4 saves VRAM.",
+            ),
+        ),
+        NrRow::SmallLayers => (
+            ui_lang::t("Small 量化层", "Small INT4 layers"),
+            value,
+            ui_lang::t("重启生效", "Next start"),
+            ui_lang::t(
+                "仅 Small FP8 优化模型生效：质量最精细，性能/超级性能逐级更快、更省显存。",
+                "Only for Small FP8 Optimized: Quality is finest; Performance and Ultra are progressively faster and lighter.",
+            ),
+        ),
+        NrRow::ResolutionScale => (
+            ui_lang::t("NR 分辨率", "NR resolution"),
+            value,
+            ui_lang::t("重启生效", "Next start"),
+            ui_lang::t(
+                "望月内部工作分辨率，按 33%–100% 缩放；越低越快越省显存，细节越少。",
+                "Mochizuki's internal working resolution (33%-100%); lower is faster and lighter with fewer details.",
+            ),
+        ),
+        NrRow::FollowInputRes => (
+            ui_lang::t("跟随输入分辨率", "Follow input res"),
+            value,
+            ui_lang::t("重启生效", "Next start"),
+            ui_lang::t(
+                "开启后直接跟随游戏动态分辨率（DRS）输入变化，避免额外缩放；一般保持自动。",
+                "Follows the game's dynamic resolution (DRS) input directly; normally leave on Auto.",
+            ),
+        ),
+        NrRow::Intensity => (
+            ui_lang::t("渲染强度", "Intensity"),
+            value,
+            ui_lang::t("重启生效", "Next start"),
+            ui_lang::t(
+                "望月网络改写画面的强度：1.0 完整、0.5 更保守、0 基本不动；自动由 AMD-NR 决定。",
+                "How strongly Mochizuki edits the frame: 1.0 full, 0.5 gentler, 0 barely changes; Auto lets AMD-NR decide.",
+            ),
+        ),
+        NrRow::Passes => (
+            ui_lang::t("神经通道", "Neural passes"),
+            value,
+            ui_lang::t("重启生效", "Next start"),
+            ui_lang::t(
+                "每帧运行神经网络的次数：1 次最省；2–4 次画质可能更细，耗时约 2–4 倍。",
+                "Network runs per frame: 1 is cheapest; 2-4 may add detail at about 2x-4x cost.",
+            ),
+        ),
+        NrRow::ResidualIntensity => (
+            ui_lang::t("残差强度", "Residual strength"),
+            value,
+            ui_lang::t("重启生效", "Next start"),
+            ui_lang::t(
+                "控制 NR 残差混回原画面的比例，越高神经改动越明显；默认自动。",
+                "How much NR residual is blended back; higher means stronger neural changes. Default Auto.",
+            ),
+        ),
+        NrRow::ResidualLimit => (
+            ui_lang::t("残差上限", "Residual limit"),
+            value,
+            ui_lang::t("重启生效", "Next start"),
+            ui_lang::t(
+                "限制残差最大幅度，越高细节越多，但更易过锐或出现噪点；默认自动。",
+                "Caps residual magnitude; higher adds detail but risks over-sharpening and noise. Default Auto.",
+            ),
+        ),
+        NrRow::TemporalStability => (
+            ui_lang::t("时域稳定", "Temporal stability"),
+            value,
+            ui_lang::t("重启生效", "Next start"),
+            ui_lang::t(
+                "跨帧稳定性，越高越少闪烁但运动残影更明显；默认自动（约 0.65–0.70）。",
+                "Cross-frame stability: higher reduces shimmer but can add motion trails. Default Auto (~0.65-0.70).",
+            ),
+        ),
+        NrRow::Style => (
+            ui_lang::t("NR 风格", "NR style"),
+            value,
+            ui_lang::t("重启生效", "Next start"),
+            ui_lang::t(
+                "望月风格：标准中性；自然/电影为 NVIDIA 观感；均衡电影/完整 N 观感为 AMDNR 高光安全调色。",
+                "Standard neutral; Natural/Cinematic NVIDIA look; Balanced Cinema/Full N Look AMDNR highlight-safe grading.",
+            ),
+        ),
+        NrRow::Look => (
+            ui_lang::t("NR 观感", "NR look"),
+            value,
+            ui_lang::t("重启生效", "Next start"),
+            ui_lang::t(
+                "NR 色彩观感：标准对齐 NVIDIA（默认）；AMDNR 柔和更接近早期版本，画面更克制。",
+                "NR color look: Standard matches NVIDIA (default); AMDNR soft is the earlier, gentler picture.",
+            ),
+        ),
+        NrRow::LookMode => (
+            ui_lang::t("NR 观感调整", "Adjust NR look"),
+            value,
+            ui_lang::t("重启生效", "Next start"),
+            ui_lang::t(
+                "开启 RenoDX 后期亮度、色调、细节、光晕和稳定塑形；关闭只保留神经输出。默认自动。",
+                "Enables RenoDX post-NR tone, detail, halo and stabilization shaping; off keeps neural output. Default Auto.",
+            ),
+        ),
+        NrRow::Sharpness => (
+            ui_lang::t("锐化 (CAS)", "Sharpening (CAS)"),
+            value,
+            ui_lang::t("重启生效", "Next start"),
+            ui_lang::t(
+                "望月神经通道后追加 AMDNR CAS 锐化，0.00 关闭；推荐从 0.10 左右开始。",
+                "AMDNR CAS sharpening after Mochizuki's neural pass; 0.00 is off; around 0.10 is a good start.",
+            ),
+        ),
+        NrRow::FaceDetail => (
+            ui_lang::t("脸部细节", "Face detail"),
+            value,
+            ui_lang::t("重启生效", "Next start"),
+            ui_lang::t(
+                "用额外神经处理增强人物面部结构细节；脸部过锐或出现纹理异常时可关闭。",
+                "Adds extra neural structure detail to faces; turn off if faces look over-sharpened or artifacted.",
+            ),
+        ),
+        NrRow::SkinProtection => (
+            ui_lang::t("皮肤保护", "Skin protection"),
+            value,
+            ui_lang::t("重启生效", "Next start"),
+            ui_lang::t(
+                "保护皮肤区域不被 NR 过度改写；通常保持开启，可减少皮肤纹理异常。",
+                "Protects skin regions from over-editing by NR; normally on, reduces skin artifacts.",
+            ),
+        ),
+        NrRow::SkinIndependent => (
+            ui_lang::t("皮肤独立细节", "Skin detail independent"),
+            value,
+            ui_lang::t("重启生效", "Next start"),
+            ui_lang::t(
+                "皮肤区域使用独立细节稳定处理；关闭后与周围画面共用同一套稳定参数。",
+                "Skin regions get their own detail stability; off shares one stability setting with the rest.",
+            ),
+        ),
+        NrRow::StyleGrade => (
+            ui_lang::t("风格调色", "Style grading"),
+            value,
+            ui_lang::t("重启生效", "Next start"),
+            ui_lang::t(
+                "启用望月内置风格调色通道（对齐 NVIDIA）；自动由 AMD-NR 按显卡决定。",
+                "Applies Mochizuki's built-in style grading (matches NVIDIA); Auto lets AMD-NR decide per GPU.",
+            ),
+        ),
+        NrRow::StyleGradeAccel => (
+            ui_lang::t("调色加速", "Style grade accel"),
+            value,
+            ui_lang::t("重启生效", "Next start"),
+            ui_lang::t(
+                "硬件加速风格调色通道，RDNA 4 自动开启；仅在出现异常时才建议关闭。",
+                "Hardware-accelerated style grading; Auto turns it on for RDNA 4; turn off only if it causes issues.",
+            ),
+        ),
+        NrRow::Preprocess => (
+            ui_lang::t("输入预处理", "Preprocess"),
+            value,
+            ui_lang::t("重启生效", "Next start"),
+            ui_lang::t(
+                "网络输入前的曝光、对比度、饱和度预处理总开关；一般保持自动。",
+                "Master switch for input exposure, contrast and saturation preprocessing; normally Auto.",
+            ),
+        ),
+        NrRow::Optimized => (
+            ui_lang::t("Full 量化层", "Full INT4 layers"),
+            value,
+            ui_lang::t("重启生效", "Next start"),
+            ui_lang::t(
+                "仅 Full 优化 INT4 模型使用：自动/质量/性能/超级性能，控制量化层精度与速度。",
+                "Only for the Full Optimized INT4 model: Auto/Quality/Performance/Ultra sets quantized-layer precision and speed.",
+            ),
+        ),
+        NrRow::Passthrough => (
+            ui_lang::t("D3D12 直通", "D3D12 passthrough"),
+            value,
+            ui_lang::t("重启生效", "Next start"),
+            ui_lang::t(
+                "自动在 RDNA 4 走原生 D3D12 计算以省去 Vulkan 桥接；失败会回退。一般保持自动。",
+                "Auto uses native D3D12 compute on RDNA 4 to skip the Vulkan bridge, falling back if needed; normally Auto.",
+            ),
+        ),
+        NrRow::Placement => (
+            ui_lang::t("渲染位置", "Placement"),
+            value,
+            ui_lang::t("固定", "Fixed"),
+            ui_lang::t(
+                "神经渲染固定在 FSR 超分之前，使用渲染分辨率与游戏运动矢量；不可修改。",
+                "NR always runs before FSR upscaling with render-resolution input and game motion vectors; fixed.",
+            ),
+        ),
+        NrRow::Backend => (
+            ui_lang::t("运行后端", "Runtime"),
+            value,
+            ui_lang::t("固定", "Fixed"),
+            ui_lang::t(
+                "仅运行望月（Mochizuki）0.1.x 进程内后端，其他运行时已移除以保持精简。",
+                "Runs the in-process Mochizuki 0.1.x backend only; other runtimes were removed to keep it lean.",
+            ),
+        ),
+    }
+}
+
+fn apply_nr_choice(s: &mut State, row: NrRow, idx: usize) {
+    if row == NrRow::Enabled {
+        let want = idx == 1;
+        let state = ui_lang::t(
+            if want { "已开启" } else { "已关闭" },
+            if want { "on" } else { "off" },
+        );
+        s.menu.note = Some(match super::nr::set_enabled(want) {
+            super::nr::ToggleResult::ChangedNow => {
+                if ui_lang::in_english() {
+                    format!("Neural rendering {state} (live).")
+                } else {
+                    format!("神经渲染{state}（立即生效）。")
+                }
+            }
+            super::nr::ToggleResult::SavedNextStart => ui_lang::t(
+                "已保存开关并同步到启动器，下次启动生效。",
+                "Saved and synced to the launcher; applies at the next start.",
+            )
+            .to_string(),
+            super::nr::ToggleResult::Unchanged => {
+                if ui_lang::in_english() {
+                    format!("Neural rendering is already {state}.")
+                } else {
+                    format!("神经渲染已经是{state}状态。")
+                }
+            }
+            super::nr::ToggleResult::Unavailable => ui_lang::t(
+                "找不到或无法写入 OptiScaler.ini。",
+                "OptiScaler.ini could not be found or written.",
+            )
+            .to_string(),
+        });
+        return;
+    }
+
+    let Some(key) = nr_key(row) else {
+        s.menu.note = Some(
+            ui_lang::t("此项固定，不需要修改。", "This is fixed and does not need changing.")
+                .to_string(),
+        );
+        return;
+    };
+    let Some(choice) = nr_choices(row).get(idx) else { return };
+    let name = nr_choice_text(row, idx);
+    let (saved, live) = super::nr::save(key, choice.0);
+    s.menu.note = Some(if saved && live {
+        if ui_lang::in_english() {
+            format!("Saved {name}; applied live.")
+        } else {
+            format!("已保存为 {name}，已立即生效。")
+        }
+    } else if saved {
+        if ui_lang::in_english() {
+            format!("Saved {name} to OptiScaler.ini; applies at the next start.")
+        } else {
+            format!("已保存为 {name}，下次启动生效。")
+        }
+    } else {
+        ui_lang::t("无法写入 OptiScaler.ini。", "Could not write OptiScaler.ini.").to_string()
+    });
+}
+
+fn act_on_nr(s: &mut State, act: u32) {
+    let at = s.menu.cursor[NR_PAGE].min(NR_ROWS.len().saturating_sub(1));
+    let row = NR_ROWS[at];
+    s.menu.note = None;
+    if !super::nr::installed() && act & CONFIRM != 0 {
+        s.menu.note = Some(
+            ui_lang::t(
+                "当前未安装神经渲染运行库，请先在启动器“运行库”页安装 AMD 神经渲染依赖。",
+                "Neural Rendering runtime is not installed. Install the AMD Neural Rendering dependencies from the launcher's Runtimes page first.",
+            )
+            .to_string(),
+        );
+        return;
+    }
+
+    if let Some(e) = s.menu.edit {
+        let n = nr_choice_count(row).max(1);
+        if act & (UP | LEFT) != 0 {
+            s.menu.edit = Some((e + n - 1) % n);
+        } else if act & (DOWN | RIGHT) != 0 {
+            s.menu.edit = Some((e + 1) % n);
+        } else if act & CONFIRM != 0 {
+            s.menu.edit = None;
+            apply_nr_choice(s, row, e);
+        } else if act & BACK != 0 {
+            s.menu.edit = None;
+        }
+        return;
+    }
+
+    if act & UP != 0 {
+        s.menu.cursor[NR_PAGE] = (at + NR_ROWS.len() - 1) % NR_ROWS.len();
+    } else if act & DOWN != 0 {
+        s.menu.cursor[NR_PAGE] = (at + 1) % NR_ROWS.len();
+    } else if act & (LEFT | PREV_PAGE) != 0 {
+        s.menu.page = (s.menu.page + PAGE_COUNT - 1) % PAGE_COUNT;
+    } else if act & (RIGHT | NEXT_PAGE) != 0 {
+        s.menu.page = (s.menu.page + 1) % PAGE_COUNT;
+    } else if act & CONFIRM != 0 {
+        if nr_choice_count(row) > 1 {
+            s.menu.edit = Some(nr_current_idx(row));
+        } else {
+            apply_nr_choice(s, row, 0);
+        }
+    } else if act & BACK != 0 {
+        close(s);
+        return;
+    }
+
+    let page = s.menu.page;
+    let at = s.menu.cursor[page];
+    let top = &mut s.menu.top[page];
+    if at < *top {
+        *top = at;
+    } else if at >= *top + VISIBLE {
+        *top = at + 1 - VISIBLE;
+    }
 }
 
 fn nearest_idx(steps: &[f32], cur: f32) -> usize {
@@ -237,6 +828,7 @@ fn poll_with_pad_ids(s: &mut State, held: u32, anything: bool, raw_vks: &[u8], i
 }
 
 fn poll(s: &mut State, held: u32, anything: bool, raw_vks: &[u8]) -> bool {
+    super::notices::tick(s.menu.open);
     // Switching between Escape and B without releasing both is still one
     // Back action, but a different button must not prolong the closing press.
     let escape_pressed = held & BACK != 0 && s.menu.held & BACK == 0;
@@ -254,6 +846,7 @@ fn poll(s: &mut State, held: u32, anything: bool, raw_vks: &[u8]) -> bool {
         } else {
             s.menu.open = true;
             s.menu.swallow = None;
+            super::nr::ensure_toggle_key();
             show(s);
         }
         return true;
@@ -693,6 +1286,10 @@ fn act_on(s: &mut State, act: u32) {
         act_on_controls(s, act);
         return;
     }
+    if page == NR_PAGE {
+        act_on_nr(s, act);
+        return;
+    }
     let list = on_page(s, page);
     let at = s.menu.cursor[page].min(list.len().saturating_sub(1));
     let Some(&o) = list.get(at) else { return };
@@ -911,6 +1508,7 @@ fn nav_items() -> Vec<MenuNav> {
         ui_lang::t("画面", "Picture"),
         ui_lang::t("高级", "Advanced"),
         ui_lang::t("操控", "Controls"),
+        ui_lang::t("神经", "Neural"),
     ];
     names
         .iter()
@@ -923,7 +1521,7 @@ fn nav_items() -> Vec<MenuNav> {
 }
 
 fn total_settings(s: &State) -> usize {
-    on_page(s, 0).len() + on_page(s, 1).len() + control_rows().len()
+    on_page(s, 0).len() + on_page(s, 1).len() + control_rows().len() + NR_ROWS.len()
 }
 
 fn about_lines(text: &str) -> Vec<String> {
@@ -944,6 +1542,7 @@ fn blank_row() -> MenuRow {
         value: String::new(),
         selected: false,
         editing: false,
+        disabled: false,
         badge: None,
         slider: None,
     }
@@ -1109,6 +1708,183 @@ fn control_row_view(r: ControlRow) -> (&'static str, String, &'static str, &'sta
     }
 }
 
+fn show_nr(s: &State) {
+    let at = s.menu.cursor[NR_PAGE].min(NR_ROWS.len().saturating_sub(1));
+    let top = s.menu.top[NR_PAGE];
+    let installed = super::nr::installed();
+    let live = super::nr::mounted();
+    let live_badge = ui_lang::t("立即生效", "At once");
+    let next_badge = ui_lang::t("重启生效", "Next start");
+    let mut view_rows = Vec::with_capacity(VISIBLE);
+    for slot in 0..VISIBLE {
+        let Some(&row) = NR_ROWS.get(top + slot) else {
+            view_rows.push(blank_row());
+            continue;
+        };
+        let selected = top + slot == at;
+        let (label, value, when, _) = nr_row_view(row);
+        let fixed = matches!(row, NrRow::Placement | NrRow::Backend);
+        let badge = if !installed {
+            (ui_lang::t("未安装", "Unavailable").to_string(), Tone::Dim)
+        } else if fixed {
+            (when.to_string(), Tone::Fixed)
+        } else if live {
+            (live_badge.to_string(), Tone::Now)
+        } else {
+            (next_badge.to_string(), Tone::Later)
+        };
+        let (value, editing) = if let Some(e) = s.menu.edit.filter(|_| selected) {
+            (nr_choice_text(row, e), true)
+        } else {
+            (value, false)
+        };
+        view_rows.push(MenuRow {
+            label: label.to_string(),
+            value,
+            editing,
+            selected,
+            disabled: !installed,
+            badge: Some(badge),
+            slider: None,
+        });
+    }
+
+    let row = NR_ROWS[at];
+    let about = about_lines(nr_row_view(row).3);
+    let (effect_status, effect_tone, effect_detail) = if !installed {
+        (
+            ui_lang::t("未安装运行库", "Runtime missing").to_string(),
+            Tone::Dim,
+            ui_lang::t(
+                "当前未安装神经渲染运行库，请先在启动器“运行库”页安装 AMD 神经渲染依赖。",
+                "Neural Rendering runtime is not installed. Install the AMD Neural Rendering dependencies from the launcher's Runtimes page first.",
+            )
+            .to_string(),
+        )
+    } else {
+        match row {
+            NrRow::Placement => (
+                ui_lang::t("固定", "Fixed").to_string(),
+                Tone::Fixed,
+                ui_lang::t(
+                    "神经渲染位于 FSR 超分之前，固定不变。",
+                    "Neural rendering stays before FSR upscaling.",
+                )
+                .to_string(),
+            ),
+            NrRow::Backend => (
+                ui_lang::t("固定", "Fixed").to_string(),
+                Tone::Fixed,
+                ui_lang::t(
+                    "仅使用望月（Mochizuki）进程内后端。",
+                    "Uses the in-process Mochizuki backend only.",
+                )
+                .to_string(),
+            ),
+            NrRow::Enabled if live => (
+                live_badge.to_string(),
+                Tone::Now,
+                ui_lang::t(
+                    "通过 AMD-NR 热键 F11 实时开关，并写入 OptiScaler.ini 同步启动器开关。",
+                    "Toggles live through AMD-NR's F11 and writes OptiScaler.ini so the launcher switch follows.",
+                )
+                .to_string(),
+            ),
+            NrRow::Enabled => (
+                next_badge.to_string(),
+                Tone::Later,
+                ui_lang::t(
+                    "写入 OptiScaler.ini 并同步启动器开关；下次启动游戏时生效。",
+                    "Writes OptiScaler.ini and syncs the launcher switch; applies at the next game start.",
+                )
+                .to_string(),
+            ),
+            _ if live => (
+                live_badge.to_string(),
+                Tone::Now,
+                ui_lang::t(
+                    "写入 OptiScaler.ini，并通过 AMD-NR 实时应用到运行中的神经渲染。",
+                    "Writes OptiScaler.ini and applies live through AMD-NR.",
+                )
+                .to_string(),
+            ),
+            _ => (
+                next_badge.to_string(),
+                Tone::Later,
+                ui_lang::t(
+                    "写入 OptiScaler.ini；下次启动游戏（开启神经渲染）时生效。",
+                    "Writes OptiScaler.ini; applies at the next game start with NR enabled.",
+                )
+                .to_string(),
+            ),
+        }
+    };
+
+    let status = s.menu.note.clone().unwrap_or_else(|| {
+        if !installed {
+            ui_lang::t(
+                "未安装运行库，请先在启动器“运行库”页安装 AMD 神经渲染依赖。",
+                "Runtime missing · install the AMD Neural Rendering dependencies in the launcher's Runtimes page.",
+            )
+            .to_string()
+        } else if ui_lang::in_english() {
+            format!("Config: {}", super::nr::ini_display())
+        } else {
+            format!("配置：{}", super::nr::ini_display())
+        }
+    });
+    let status_tone = if installed { Tone::Later } else { Tone::Dim };
+    let keys = if !installed {
+        key_items(&[
+            ("↑↓", ui_lang::t("移动", "move")),
+            ("←→", ui_lang::t("切页", "page")),
+            ("Esc", ui_lang::t("关闭", "close")),
+            ("F10", ui_lang::t("隐藏", "hide")),
+        ])
+    } else if s.menu.edit.is_some() {
+        key_items(&[
+            ("←→", ui_lang::t("选择", "choose")),
+            ("Enter", ui_lang::t("确认", "confirm")),
+            ("Esc", ui_lang::t("取消", "cancel")),
+        ])
+    } else {
+        key_items(&[
+            ("↑↓", ui_lang::t("移动", "move")),
+            ("←→", ui_lang::t("切页", "page")),
+            ("Enter", ui_lang::t("修改", "change")),
+            ("Esc", ui_lang::t("关闭", "close")),
+            ("F10", ui_lang::t("隐藏", "hide")),
+        ])
+    };
+
+    overlay::show_menu(MenuView {
+        page_title: ui_lang::t("神经渲染", "Neural Rendering").to_string(),
+        page_subtitle: ui_lang::t(
+            "望月（Mochizuki）· 只保留 NR 相关设置",
+            "Mochizuki · NR-only controls",
+        )
+        .to_string(),
+        page_position: format!("{:02}", at + 1),
+        page_total: NR_ROWS.len().to_string(),
+        progress: (at + 1) as f32 / NR_ROWS.len().max(1) as f32,
+        nav: nav_items(),
+        active_page: NR_PAGE,
+        rows: view_rows,
+        about,
+        effect_title: ui_lang::t("生效方式", "Effect").to_string(),
+        effect_status,
+        effect_tone,
+        effect_detail,
+        status: fit_status(status, 44),
+        status_tone,
+        status_right: ui_lang::t("更改会自动保存", "Autosaved").to_string(),
+        keys,
+        version: "0.4.0".to_string(),
+        total_settings: total_settings(s).to_string(),
+        scroll: scroll_of(top, NR_ROWS.len()),
+    });
+}
+
 fn show_controls(s: &State) {
     let list = control_rows();
     let at = s.menu.cursor[CONTROLS_PAGE].min(list.len().saturating_sub(1));
@@ -1148,6 +1924,7 @@ fn show_controls(s: &State) {
             value,
             selected,
             editing,
+            disabled: false,
             badge: Some(badge),
             slider: None,
         });
@@ -1251,6 +2028,10 @@ fn show(s: &mut State) {
         show_controls(s);
         return;
     }
+    if page == NR_PAGE {
+        show_nr(s);
+        return;
+    }
     let list = on_page(s, page);
     let at = s.menu.cursor[page].min(list.len().saturating_sub(1));
     let top = s.menu.top[page];
@@ -1284,6 +2065,7 @@ fn show(s: &mut State) {
                 value: text_at(21).unwrap_or_default(),
                 selected,
                 editing: false,
+                disabled: false,
                 badge: r
                     .spans
                     .iter()
@@ -1323,6 +2105,7 @@ fn show(s: &mut State) {
             value,
             selected,
             editing,
+            disabled: false,
             badge,
             slider: None,
         });

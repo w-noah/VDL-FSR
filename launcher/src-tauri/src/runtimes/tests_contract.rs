@@ -71,6 +71,10 @@ fn windows_catalog_is_ordered_and_lookup_accepts_only_exact_package_ids() {
                 assert!(valid_hash(pin), "{id}");
                 (url, "pinned")
             }
+            Source::Bundle { url, sha256 } => {
+                assert!(valid_hash(sha256), "{id}");
+                (url, "pinned")
+            }
         };
         assert!(url.starts_with("https://"));
         assert_eq!(source, policy, "{id}");

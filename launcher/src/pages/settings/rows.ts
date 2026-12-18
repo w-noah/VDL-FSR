@@ -1,5 +1,6 @@
 import { advancedEngineFields, advancedGroup, advancedGroups, advancedOverrideFields, icons } from '../../controls'
 import { LAUNCHER_LANGUAGES, t } from '../../i18n'
+import { NR_HINT, NR_LABEL, nrDepsWarning, nrToggleHtml } from '../../nr'
 import { renderFieldByKey, renderPathSettingRow, tx } from '../../render'
 import { renderUiScaleControl } from '../../scale'
 import { state } from '../../state'
@@ -94,10 +95,24 @@ function group(label: string, contents: string): string {
   return `<div class="adv-section"><h3 class="adv-section-title">${tx(label)}</h3>${contents}</div>`
 }
 
+function nrSettingRow(): string {
+  const warning = state.nrDepsReady ? '' : `<p class="setting-warn">${esc(nrDepsWarning())}</p>`
+  return `<div class="setting-row" data-row-key="nrEnabled">
+    <div class="setting-info">
+      <div class="setting-label-row">
+        <span class="setting-label">${esc(t(NR_LABEL))}</span>
+      </div>
+      <p class="setting-desc">${esc(t(NR_HINT))}</p>
+      ${warning}
+    </div>
+    <div class="setting-control-cell">${nrToggleHtml()}</div>
+  </div>`
+}
+
 export function renderSection(section: Section, filtering: boolean): string {
   switch (section.id) {
     case 'upscaling':
-      return fields(section.keys)
+      return `${fields(section.keys)}${state.nrSupported ? nrSettingRow() : ''}`
     case 'game':
       return gameRows()
     case 'folders':

@@ -24,6 +24,8 @@
 
 mod file;
 mod menu;
+mod notices;
+mod nr;
 mod zh;
 mod zh_controls;
 

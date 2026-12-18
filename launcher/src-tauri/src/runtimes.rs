@@ -15,6 +15,28 @@ use zip::ZipArchive;
 
 const MAX_DOWNLOAD: u64 = 512 * 1024 * 1024;
 const MAX_MEMBER: u64 = 192 * 1024 * 1024;
+const MAX_BUNDLE: u64 = 1536 * 1024 * 1024;
+const MAX_BUNDLE_MEMBER: u64 = 256 * 1024 * 1024;
+const NR_BUNDLE_URL: &str =
+    "https://github.com/HJY-hajiyang/VDL-FSR/releases/latest/download/VDL-FSR-NR-deps.zip";
+const NR_BUNDLE_SHA256: &str =
+    "f544aa42f1f98429df6dbed201a24134b625caa9a4c83b4f6360bc01f1289656";
+const NR_WINMM_SHA256: &str =
+    "e3e4fdbaa4b7dcf5775266295c5db5055c49c1d0df395168ba59ffd9d249394c";
+const NR_MOCHIZUKI_SHA256: &str =
+    "9f34111c4749a5ab2450d9fc124f3d7f00fe7e1f7e723195b680749e6ee0c12e";
+const NR_FLOW_SHA256: &str =
+    "20a4fd84f99610703661388312210164e1b893c0c1e35c34229b3b39dae997a8";
+const NR_MANIFEST: &str = include_str!("nr_manifest.tsv");
+const NR_GROUPS: &[&str] = &[
+    "winmm.dll",
+    "MochizukiNrRuntime.dll",
+    "AMDNRFinalImageFlow.dll",
+    "dlssnr-amd",
+    "OptiScaler",
+    "OptiScaler.ini",
+    "VC++ 2015-2022 x64",
+];
 
 struct Member {
     name: &'static str,
@@ -44,6 +66,10 @@ enum Source {
     Files {
         base: &'static str,
     },
+    Bundle {
+        url: &'static str,
+        sha256: &'static str,
+    },
 }
 
 struct Package {
@@ -57,7 +83,10 @@ struct Package {
 
 impl Package {
     fn download_limit(&self) -> u64 {
-        MAX_DOWNLOAD
+        match self.source {
+            Source::Bundle { .. } => MAX_BUNDLE,
+            _ => MAX_DOWNLOAD,
+        }
     }
 }
 
@@ -164,6 +193,17 @@ const PACKAGES: &[Package] = &[
             ),
         ],
     },
+    Package {
+        id: "nr",
+        title: "AMD Neural Rendering dependencies (AMD-NR / Mochizuki)",
+        detail: "AMD-NR proxy, Mochizuki runtime, model weights and shaders, OptiScaler modules and the VC++ runtime. About 900 MB; installed into the runtime folder. If automatic download fails, download VDL-FSR-NR-deps.zip and use Import file….", 
+        folder: "",
+        source: Source::Bundle {
+            url: NR_BUNDLE_URL,
+            sha256: NR_BUNDLE_SHA256,
+        },
+        members: &[],
+    },
 ];
 
 #[derive(Clone, Copy, PartialEq, Serialize)]
@@ -247,7 +287,115 @@ fn verify(actual: &str, expected: &str, file: &str) -> Result<()> {
     Ok(())
 }
 
+fn push_once(list: &mut Vec<&'static str>, name: &'static str) {
+    if !list.contains(&name) {
+        list.push(name);
+    }
+}
+
+fn file_hash_matches(path: &Path, limit: u64, expected: &str) -> Option<bool> {
+    File::open(path)
+        .ok()
+        .and_then(|file| hash(file, limit).ok())
+        .map(|actual| actual.eq_ignore_ascii_case(expected))
+}
+
+fn bundle_status(root: &Path, package: &Package) -> Status {
+    let mut missing = Vec::new();
+    let mut mismatched = Vec::new();
+
+    let proxy = [root.join("winmm.dll"), root.join("winmm.dll.nr")];
+    match proxy.iter().find(|path| path.is_file()) {
+        None => push_once(&mut missing, "winmm.dll"),
+        Some(path) => {
+            if !file_hash_matches(path, MAX_BUNDLE_MEMBER, NR_WINMM_SHA256).unwrap_or(false) {
+                push_once(&mut mismatched, "winmm.dll");
+            }
+        }
+    }
+    for (name, expected) in [
+        ("MochizukiNrRuntime.dll", NR_MOCHIZUKI_SHA256),
+        ("AMDNRFinalImageFlow.dll", NR_FLOW_SHA256),
+    ] {
+        let path = root.join(name);
+        if !path.is_file() {
+            push_once(&mut missing, name);
+        } else if !file_hash_matches(&path, MAX_BUNDLE_MEMBER, expected).unwrap_or(false) {
+            push_once(&mut mismatched, name);
+        }
+    }
+    if !root.join("OptiScaler.ini").is_file() {
+        push_once(&mut missing, "OptiScaler.ini");
+    }
+    let system32 = std::env::var_os("SystemRoot").map(|dir| PathBuf::from(dir).join("System32"));
+    let vc_ready = [
+        "MSVCP140.dll",
+        "MSVCP140_ATOMIC_WAIT.dll",
+        "VCRUNTIME140.dll",
+        "VCRUNTIME140_1.dll",
+    ]
+    .iter()
+    .all(|name| {
+        root.join(name).is_file()
+            || system32
+                .as_ref()
+                .is_some_and(|dir| dir.join(name).is_file())
+    });
+    if !vc_ready {
+        push_once(&mut missing, "VC++ 2015-2022 x64");
+    }
+
+    let mut group_missing = Vec::new();
+    let mut group_mismatched = Vec::new();
+    for line in NR_MANIFEST.lines() {
+        let Some((relative, size)) = line.split_once('\t') else {
+            continue;
+        };
+        let Ok(expected) = size.parse::<u64>() else {
+            continue;
+        };
+        let group = if relative.starts_with("dlssnr-amd/") {
+            "dlssnr-amd"
+        } else if relative.starts_with("OptiScaler/") {
+            "OptiScaler"
+        } else {
+            continue;
+        };
+        match fs::metadata(root.join(relative)) {
+            Ok(meta) if meta.is_file() && meta.len() == expected => {}
+            Ok(_) => push_once(&mut group_mismatched, group),
+            Err(_) => push_once(&mut group_missing, group),
+        }
+    }
+    for group in group_missing {
+        push_once(&mut missing, group);
+    }
+    for group in group_mismatched {
+        push_once(&mut mismatched, group);
+    }
+
+    let status = if !missing.is_empty() {
+        State::Missing
+    } else if !mismatched.is_empty() {
+        State::Installed
+    } else {
+        State::Verified
+    };
+    Status {
+        id: package.id,
+        title: package.title,
+        detail: package.detail,
+        folder: package.folder,
+        status,
+        missing,
+        mismatched,
+    }
+}
+
 fn status(root: &Path, package: &Package) -> Status {
+    if matches!(package.source, Source::Bundle { .. }) {
+        return bundle_status(root, package);
+    }
     let dir = root.join(package.folder);
     let mut missing = Vec::new();
     let mut mismatched = Vec::new();
@@ -281,6 +429,21 @@ fn status(root: &Path, package: &Package) -> Status {
     }
 }
 
+pub(crate) fn nr_dependency_status(root: &Path) -> (bool, Vec<String>) {
+    let Some(package) = PACKAGES.iter().find(|package| package.id == "nr") else {
+        return (false, NR_GROUPS.iter().map(|name| (*name).to_string()).collect());
+    };
+    let current = bundle_status(root, package);
+    let ready = current.status == State::Verified;
+    let mut problems: Vec<String> = current.missing.iter().map(|name| (*name).to_string()).collect();
+    for name in current.mismatched {
+        if !problems.iter().any(|item| item == name) {
+            problems.push(name.to_string());
+        }
+    }
+    (ready, problems)
+}
+
 pub fn list(root: Option<&Path>) -> Vec<Status> {
     PACKAGES
         .iter()
@@ -295,7 +458,11 @@ pub fn list(root: Option<&Path>) -> Vec<Status> {
                     detail: package.detail,
                     folder: package.folder,
                     status: State::Missing,
-                    missing: package.members.iter().map(|file| file.name).collect(),
+                    missing: if matches!(package.source, Source::Bundle { .. }) {
+                        NR_GROUPS.to_vec()
+                    } else {
+                        package.members.iter().map(|file| file.name).collect()
+                    },
                     mismatched: Vec::new(),
                 }
             }
@@ -473,6 +640,62 @@ fn prepare_dir(root: &Path, package: &Package) -> Result<PathBuf> {
     Ok(dir)
 }
 
+fn extract_bundle(
+    app: &AppHandle,
+    package: &Package,
+    source: impl Read + Seek,
+    root: &Path,
+) -> Result<()> {
+    let mut archive =
+        ZipArchive::new(source).context("Opening the neural rendering dependency archive")?;
+    let total = archive.len();
+    let parked = !root.join("winmm.dll").is_file() && root.join("winmm.dll.nr").is_file();
+    for index in 0..total {
+        let mut entry = archive
+            .by_index(index)
+            .context("Reading the neural rendering dependency archive")?;
+        if entry.is_dir() {
+            continue;
+        }
+        let Some(relative) = entry.enclosed_name() else {
+            bail!("The neural rendering dependency archive contains an unsafe path");
+        };
+        let name = relative.to_string_lossy().replace('\\', "/");
+        if name == "OptiScaler.ini" && root.join("OptiScaler.ini").is_file() {
+            continue;
+        }
+        let destination = if name == "winmm.dll" && parked {
+            root.join("winmm.dll.nr")
+        } else {
+            root.join(&relative)
+        };
+        let parent = destination
+            .parent()
+            .context("Invalid neural rendering dependency path")?;
+        fs::create_dir_all(parent)?;
+        let mut staged = NamedTempFile::new_in(parent)?;
+        let copied =
+            std::io::copy(&mut entry.by_ref().take(MAX_BUNDLE_MEMBER + 1), &mut staged)?;
+        ensure!(
+            copied <= MAX_BUNDLE_MEMBER,
+            "{name} exceeds the file size limit"
+        );
+        staged
+            .persist(&destination)
+            .with_context(|| format!("Installing {}", destination.display()))?;
+        if index % 32 == 0 || index + 1 == total {
+            progress(
+                app,
+                package,
+                "Extracting neural rendering dependencies",
+                (index + 1) as u64,
+                Some(total as u64),
+            );
+        }
+    }
+    Ok(())
+}
+
 fn install_one(
     app: &AppHandle,
     client: &Client,
@@ -480,6 +703,33 @@ fn install_one(
     package: &Package,
     current: &Status,
 ) -> Result<()> {
+    if let Source::Bundle { url, sha256 } = package.source {
+        let dir = prepare_dir(root, package)?;
+        progress(
+            app,
+            package,
+            "Downloading neural rendering dependencies",
+            0,
+            None,
+        );
+        let file = download(
+            app,
+            client,
+            package,
+            &dir,
+            url,
+            "Downloading neural rendering dependencies",
+        )?;
+        progress(app, package, "Verifying neural rendering dependencies", 0, None);
+        verify(
+            &hash(File::open(file.path())?, package.download_limit())?,
+            sha256,
+            "the neural rendering dependency archive",
+        )?;
+        progress(app, package, "Extracting neural rendering dependencies", 0, None);
+        let source = File::open(file.path())?;
+        return extract_bundle(app, package, source, root);
+    }
     let dir = prepare_dir(root, package)?;
     let staged = match package.source {
         Source::Archive { url, .. } => {
@@ -511,6 +761,7 @@ fn install_one(
             }
             staged
         }
+        Source::Bundle { .. } => unreachable!(),
     };
     progress(app, package, "Installing verified files", 0, None);
     commit(&dir, staged)
@@ -519,7 +770,9 @@ fn install_one(
 fn bulk_packages() -> impl Iterator<Item = &'static Package> {
     PACKAGES
         .iter()
-        .filter(|p| crate::platform::runtime_allowed(p.id))
+        .filter(|p| {
+            crate::platform::runtime_allowed(p.id) && !matches!(p.source, Source::Bundle { .. })
+        })
 }
 
 pub fn install(app: &AppHandle, root: &Path, id: Option<&str>) -> Result<()> {
@@ -554,6 +807,25 @@ pub fn install(app: &AppHandle, root: &Path, id: Option<&str>) -> Result<()> {
 pub fn import(app: &AppHandle, root: &Path, id: &str, files: &[PathBuf]) -> Result<()> {
     let package = lookup(id)?;
     ensure!(!files.is_empty(), "Choose at least one runtime file");
+    if let Source::Bundle { sha256, .. } = package.source {
+        ensure!(
+            files.len() == 1,
+            "Choose the neural rendering dependency archive"
+        );
+        let file = &files[0];
+        let display = file
+            .file_name()
+            .context("Missing file name")?
+            .to_string_lossy();
+        progress(app, package, &format!("Verifying {display}"), 0, None);
+        let mut source =
+            File::open(file).with_context(|| format!("Opening {}", file.display()))?;
+        let actual = hash(&mut source, package.download_limit())?;
+        source.seek(SeekFrom::Start(0))?;
+        verify(&actual, sha256, &display)?;
+        progress(app, package, "Extracting neural rendering dependencies", 0, None);
+        return extract_bundle(app, package, source, root);
+    }
     let dir = prepare_dir(root, package)?;
     let mut staged = Vec::new();
     for file in files {

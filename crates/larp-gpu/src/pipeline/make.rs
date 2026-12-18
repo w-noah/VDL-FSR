@@ -1894,7 +1894,7 @@ fn memory_status() -> Option<MemoryStatusEx> {
 }
 
 /// Installed physical RAM in GiB (rounded down), or `None` if unavailable.
-fn total_ram_gib() -> Option<u64> {
+pub(crate) fn total_ram_gib() -> Option<u64> {
     memory_status().filter(|m| m.ull_total_phys > 0).map(|m| m.ull_total_phys >> 30)
 }
 
@@ -1996,6 +1996,13 @@ fn hold_workers_for(cpu: &larp_core::cpu::Tuning, ram_gib: Option<u64>) -> usize
     cpu.compile_burst.min(memory_cap(ram_gib)).max(default_workers_for(cpu, ram_gib))
 }
 
+/// AMD's compiler (`amdxc64`) crashed with more than 8 at once (larp #208).
+/// Default cap is 8, raised to 12 on strong CPUs (16+ logical processors with
+/// at least 32 GiB RAM); an explicit `LARP_PIPELINE_WORKERS` still overrides it.
+pub(crate) fn amd_worker_cap(logical: usize, ram_gib: Option<u64>) -> usize {
+    if logical >= 16 && ram_gib.is_some_and(|gb| gb >= 32) { 12 } else { 8 }
+}
+
 /// How many workers make pipelines: returns `(steady, while_held)`.
 /// `LARP_PIPELINE_WORKERS` (or `LARP_PRELOAD_THREADS` / `LARP_PRELOAD_CPU`:
 /// `low`, `medium`, `high`, `max`, or a number) overrides both counts.
@@ -2014,17 +2021,23 @@ fn worker_count() -> (usize, usize) {
         Some(n) => n.parse::<usize>().ok().map(|v| v.clamp(1, 32)),
         None => None,
     };
-    let (mut steady, mut while_held) = match asked {
+    let (steady, while_held) = match asked {
         Some(n) => (n, n),
         None => {
             let cpu = larp_core::cpu::tuning();
-            (default_workers_for(&cpu, ram_gib), hold_workers_for(&cpu, ram_gib))
+            if larp_shader::emit::host_is_amd() {
+                let cap = amd_worker_cap(logical, ram_gib);
+                // On a 32 GiB PC the RAM bucket caps at 8; lift it only when the
+                // CPU qualifies for the AMD 12-worker default above.
+                let ram_cap = memory_cap(ram_gib).max(if cap > 8 { cap } else { 0 });
+                let steady = cpu.compile_steady.min(ram_cap).max(2).min(cap);
+                let held = cpu.compile_burst.min(ram_cap).max(steady).min(cap);
+                (steady, held)
+            } else {
+                (default_workers_for(&cpu, ram_gib), hold_workers_for(&cpu, ram_gib))
+            }
         }
     };
-    // AMD's compiler (`amdxc64`) crashed with more at once (larp #208).
-    if asked.is_none() && larp_shader::emit::host_is_amd() {
-        (steady, while_held) = (steady.min(8), while_held.min(8));
-    }
     let workers = std::env::var("LARP_IN_WORLD_PIPELINE_WORKERS")
         .ok().and_then(|n| n.trim().parse::<usize>().ok())
         .map_or(steady, |n| n.clamp(1, while_held.max(1)));
@@ -2503,6 +2516,18 @@ mod tests {
         assert!(glass_safe_device(0x7590)); // RX 9060 XT (RDNA 4, VDL enables glass prepass by default)
         assert!(glass_safe_device(0x755F));
         assert!(glass_safe_device(0x759F));
+    }
+
+    #[test]
+    fn amd_default_worker_cap_is_dynamic() {
+        // 16+ logical processors with at least 32 GiB RAM get 12; others stay at 8.
+        assert_eq!(amd_worker_cap(16, Some(32)), 12);
+        assert_eq!(amd_worker_cap(24, Some(32)), 12);
+        assert_eq!(amd_worker_cap(16, Some(64)), 12);
+        assert_eq!(amd_worker_cap(16, Some(31)), 8);
+        assert_eq!(amd_worker_cap(12, Some(32)), 8);
+        assert_eq!(amd_worker_cap(8, Some(64)), 8);
+        assert_eq!(amd_worker_cap(16, None), 8);
     }
 
     #[test]

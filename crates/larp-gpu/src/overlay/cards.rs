@@ -4,7 +4,7 @@
 //! their opaque text and bars over it.
 
 use super::canvas::{op, rgba, Canvas, Rgba};
-use super::{Look, MenuRow, MenuView, PerfCard, Picture, ProgressCard, Tone};
+use super::{Look, MenuRow, MenuView, NoteAccent, NoteCard, PerfCard, Picture, ProgressCard, Tone};
 
 const TEXT: [u8; 3] = [0xf3, 0xf4, 0xf6];
 const BODY: [u8; 3] = [0xc9, 0xcd, 0xd3];
@@ -18,7 +18,7 @@ const BG: [u8; 3] = [0x0e, 0x0f, 0x11];
 const WHITE: [u8; 3] = [0xff, 0xff, 0xff];
 
 const PERF_SIMPLE_W: f32 = 372.0;
-const PERF_SIMPLE_H: f32 = 116.0;
+const PERF_SIMPLE_H: f32 = 136.0;
 const PERF_FULL_W: f32 = 448.0;
 
 /// The frosted card background: a dark translucent gradient, a thin light
@@ -91,6 +91,15 @@ fn perf_simple(card: &PerfCard, look: Look) -> Picture {
     let value = low.map_or("-", |l| l.value.as_str());
     let colour = if value == "-" { DIM } else { TEXT };
     c.text_right(PERF_SIMPLE_W - 14.0, 85.0, value, op(colour), 0, 150.0);
+    // Neural Rendering status.
+    let (nr_dot, nr_colour, nr_value) = if card.nr_running {
+        (GREEN, GREEN, crate::ui_lang::t("已启动", "Started"))
+    } else {
+        (DIM, MUTED, crate::ui_lang::t("未启动", "Not started"))
+    };
+    c.circle(22.0, 114.0, 2.1, op(nr_dot));
+    c.text(30.0, 105.0, crate::ui_lang::t("神经渲染", "Neural Rendering"), op(MUTED), 0);
+    c.text_right(PERF_SIMPLE_W - 14.0, 105.0, nr_value, op(nr_colour), 0, 150.0);
     c.into_picture()
 }
 
@@ -130,6 +139,34 @@ pub(crate) fn raster_progress(card: &ProgressCard, look: Look) -> Picture {
     c.into_picture()
 }
 
+const NOTE_W: f32 = 560.0;
+const NOTE_H: f32 = 72.0;
+
+/// The layer's top notice size before scaling.
+pub(crate) fn note_logical_size(_card: &NoteCard) -> (u32, u32) {
+    (NOTE_W as u32, NOTE_H as u32)
+}
+
+/// Draws a compact frosted notice in the F9/F10 style: brand tile, header,
+/// state tag, title and one detail line.
+pub(crate) fn raster_note(card: &NoteCard, look: Look) -> Picture {
+    let mut c = Canvas::new(NOTE_W, NOTE_H, look.scale);
+    glass_card(&mut c, NOTE_W, NOTE_H, 4.0, true);
+    let accent = match card.accent {
+        NoteAccent::Brand | NoteAccent::Info => RED_HI,
+        NoteAccent::On => GREEN,
+        NoteAccent::Off => MUTED,
+    };
+    c.round_rect_vgrad(18.0, 16.0, 54.0, 44.0, 4.0, op(RED), op(RED_HI));
+    c.text(21.0, 21.0, "NR", op(WHITE), 3);
+    let x = c.text(64.0, 10.0, "VDL-FSR", op(TEXT), 0) + 2.0;
+    c.text(x, 10.0, crate::ui_lang::t("· 神经渲染", "· Neural Rendering"), rgba(MUTED, 0.95), 0);
+    c.text_right(NOTE_W - 16.0, 10.0, &card.tag, op(accent), 0, 360.0);
+    c.text_clipped(64.0, 26.0, &card.title, op(TEXT), 3, NOTE_W - 16.0);
+    c.text_clipped(64.0, 48.0, &card.detail, op(MUTED), 0, NOTE_W - 16.0);
+    c.into_picture()
+}
+
 /// Where the full card's sections sit, shared by its size and its drawing.
 struct FullLayout {
     render_y: f32,
@@ -145,6 +182,8 @@ struct FullLayout {
     shared_y: f32,
     build_head: f32,
     build_y0: f32,
+    nr_head: f32,
+    nr_y: f32,
     height: f32,
 }
 
@@ -180,7 +219,9 @@ fn full_layout(card: &PerfCard) -> FullLayout {
     }
     let build_head = y + 6.0;
     let build_y0 = build_head + 22.0;
-    let height = build_y0 + card.build.len() as f32 * FULL_ROW_H + 12.0;
+    let nr_head = build_y0 + card.build.len() as f32 * FULL_ROW_H + 6.0;
+    let nr_y = nr_head + 22.0;
+    let height = nr_y + FULL_ROW_H + 12.0;
     FullLayout {
         render_y: 110.0,
         graph_y,
@@ -195,6 +236,8 @@ fn full_layout(card: &PerfCard) -> FullLayout {
         shared_y,
         build_head,
         build_y0,
+        nr_head,
+        nr_y,
         height,
     }
 }
@@ -370,6 +413,17 @@ fn perf_full(card: &PerfCard, look: Look) -> Picture {
         c.text(34.0, y + 2.0, &row.label, op(MUTED), 0);
         c.text_right(w - 16.0, y + 2.0, &row.value, op(TEXT), 0, 200.0);
     }
+    // Neural Rendering status section.
+    section_head(&mut c, 20.0, layout.nr_head, crate::ui_lang::t("运行状态", "Status"));
+    let nr_y = layout.nr_y;
+    let (nr_dot, nr_colour, nr_value) = if card.nr_running {
+        (GREEN, GREEN, crate::ui_lang::t("已启动", "Started"))
+    } else {
+        ([0x74, 0x7a, 0x84], MUTED, crate::ui_lang::t("未启动", "Not started"))
+    };
+    c.circle(24.0, nr_y + 10.0, 2.6, op(nr_dot));
+    c.text(34.0, nr_y + 2.0, crate::ui_lang::t("神经渲染", "Neural Rendering"), op(MUTED), 0);
+    c.text_right(w - 16.0, nr_y + 2.0, nr_value, op(nr_colour), 0, 200.0);
     c.into_picture()
 }
 
@@ -464,7 +518,7 @@ pub(crate) fn raster_menu(view: &MenuView, look: Look) -> Picture {
     c.text(30.0, 29.0, ">", op(WHITE), 3);
     c.rect(38.0, 46.0, 50.0, 48.5, op(WHITE));
     c.text(66.0, 20.0, "VDL-FSR", op(TEXT), 3);
-    c.text(66.0, 44.0, "AMD UI · 0.4.0", op(DIM), 2);
+    c.text(66.0, 44.0, "AMD UI · 0.5.0p1", op(DIM), 2);
     // GAME badge and caption.
     let game = "GAME";
     let gw = Canvas::text_width(game, 2) + 12.0;
@@ -646,9 +700,10 @@ fn draw_row(c: &mut Canvas, row: &MenuRow, y: f32) {
         );
         c.round_rect(CONTENT_X - 8.0, y + 1.0, CONTENT_X - 5.0, y + ROW_H - 1.0, 1.5, op(RED));
     }
-    c.text(CONTENT_X + 16.0, y + 7.0, &row.label, op(TEXT), 0);
+    let row_text = if row.disabled { MUTED } else { TEXT };
+    c.text(CONTENT_X + 16.0, y + 7.0, &row.label, op(row_text), 0);
     if let Some(slider) = &row.slider {
-        c.text(VALUE_X, y + 7.0, &row.value, op(TEXT), 0);
+        c.text(VALUE_X, y + 7.0, &row.value, op(row_text), 0);
         let (x0, x1) = (SLIDER_X0, SLIDER_X1);
         let mid = y + 16.5;
         c.round_rect(x0, mid - 1.5, x1, mid + 1.5, 1.5, rgba(WHITE, 0.14));
@@ -675,7 +730,7 @@ fn draw_row(c: &mut Canvas, row: &MenuRow, y: f32) {
         c.text(VALUE_X, y + 7.0, &row.value, op(TEXT), 0);
         c.text(VALUE_X + tw + 4.0, y + 7.0, ">", op(RED_HI), 0);
     } else if !row.value.is_empty() {
-        c.text_clipped(VALUE_X, y + 7.0, &row.value, op(TEXT), 0, CONTENT_R - 78.0);
+        c.text_clipped(VALUE_X, y + 7.0, &row.value, op(row_text), 0, CONTENT_R - 78.0);
     }
     if let Some((text, tone)) = &row.badge {
         let (fg, bg, border) = badge_colours(*tone);

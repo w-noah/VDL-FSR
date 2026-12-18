@@ -2,6 +2,7 @@ import { backendText } from '../backend-text'
 import { FSR4_UNSUPPORTED_NOTE, icons, segmentedTitleControls } from '../controls'
 import { updateFrameMetrics } from '../frameMetrics'
 import { getLanguage, t } from '../i18n'
+import { NR_HINT, NR_LABEL, nrDepsWarning, nrToggleHtml } from '../nr'
 import {
   compactGpuName,
   displayChoice,
@@ -223,6 +224,8 @@ function renderQuickGraphicsInner(): string {
       renderSegmentedHtml('setting', 'frame_generation', fg, frameGenerationOptions()) + generatorSelect(generatorDisabled),
       generatorNote)}
     ${row(t('FPS cap'), '', renderSegmentedHtml('setting', 'frame_rate', settingValue('frame_rate'), segmentedTitleControls.frame_rate))}
+    ${state.nrSupported ? row(t(NR_LABEL), t(NR_HINT), nrToggleHtml(),
+      state.nrDepsReady ? '' : `<small class="quick-warn">${esc(nrDepsWarning())}</small>`) : ''}
   </div>`
 }
 
@@ -256,6 +259,7 @@ function renderHero(): string {
         <h2 class="hero-title" id="hero-title">${title}</h2>
         <button type="button" class="hero-link" data-external-url="https://github.com/skuza-oss/vodka">${tx('Upstream vd-git')}</button>
         <button type="button" class="hero-link" data-external-url="https://github.com/VGLALALA/vodka-rdna/releases">${tx('Upstream vdr-git')}</button>
+        <button type="button" class="hero-link" data-external-url="https://github.com/3zwr1/AMD-NR---OptiScaler">${tx('AMD-NR')}</button>
       </div>
       <p class="hero-sub">${sub}</p>
       <div class="hero-chips">

@@ -15,7 +15,7 @@
 //! second a worker makes and draws the panel from the recorded times, the
 //! frame line's figures ([`second`]), and the system's memory queries.
 
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 /// The panel's size: off, simple (FPS, frame time, 1% low), or full.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -99,6 +99,19 @@ pub(crate) fn presented_more(n: u64) {
 /// memory a frame copied.
 static BUSY: AtomicU32 = AtomicU32::new(u32::MAX);
 static COPIED: AtomicU32 = AtomicU32::new(u32::MAX);
+
+/// Whether Neural Rendering is running, published by the game layer's NR
+/// monitor (mounted, switched on, and neural output already seen).
+static NR_RUNNING: AtomicBool = AtomicBool::new(false);
+
+/// Reports the current Neural Rendering state for the F9 status row.
+pub fn set_nr_running(running: bool) {
+    NR_RUNNING.store(running, Ordering::Relaxed);
+}
+
+fn nr_running() -> bool {
+    NR_RUNNING.load(Ordering::Relaxed)
+}
 
 /// The frame line's figures of the second just counted (`host`'s meter).
 pub(crate) fn second(busy_percent: f64, copied_mb: f64) {
@@ -739,6 +752,7 @@ mod sampler {
             }
             let longest = self.times.iter().copied().fold(0.0f32, f32::max);
             let full = Size::of(self.toggles) == Size::Full;
+            let nr_running = super::nr_running();
             let (fps, generated, frame_ms) = if n > 0 {
                 (
                     Some(format!("{:.0}", n as f32 * 1000.0 / sum)),
@@ -778,6 +792,7 @@ mod sampler {
                     pools: Vec::new(),
                     shared: None,
                     build: Vec::new(),
+                    nr_running,
                 };
             }
             // The full card keeps every figure: graph, the slowest frames,
@@ -961,6 +976,7 @@ mod sampler {
                 pools,
                 shared,
                 build,
+                nr_running,
             }
         }
     }

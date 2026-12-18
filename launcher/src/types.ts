@@ -62,6 +62,8 @@ export interface LaunchOptions {
   dsLightbar: string
   dsHaptics: boolean
   dstorageCacheGb: number | null
+  rx9000MemoryTuning: boolean
+  pipelineWorkers: string
 }
 
 export interface Theme {
