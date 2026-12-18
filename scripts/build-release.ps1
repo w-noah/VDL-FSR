@@ -336,8 +336,11 @@ try {
         if (-not [IO.Path]::IsPathRooted($source)) { $source = Join-Path $repo $source }
         Copy-Item -LiteralPath $source -Destination (Join-Path $payload $name)
     }
-    foreach ($shader in $shaderFiles) {
-        Copy-Item -LiteralPath $shader.FullName -Destination (Join-Path $payload 'shader-replace')
+    if ($shaderFiles.Count -gt 0) {
+        New-Item -ItemType Directory -Path (Join-Path $payload 'shader-replace') -Force | Out-Null
+        foreach ($shader in $shaderFiles) {
+            Copy-Item -LiteralPath $shader.FullName -Destination (Join-Path $payload 'shader-replace')
+        }
     }
 
     Add-Type -AssemblyName System.IO.Compression
