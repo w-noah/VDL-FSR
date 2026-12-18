@@ -1,0 +1,69 @@
+name: build
+
+# 本 fork：把 DualSense parity 那套编成能直接跑的 Windows x64 包。
+# 上游没有构建 CI，发布脚本 scripts/build-release.ps1 要 DXC + pnpm + NSIS，
+# 这里用 windows-latest 自带的 Windows SDK（DXC）和 pnpm，跳过 NSIS 安装包。
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - ds-parity
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows-x64:
+    runs-on: windows-latest
+    timeout-minutes: 120
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: 工具链（rust-toolchain.toml 里钉的版本）
+        run: |
+          rustup show
+          rustc --version
+
+      - uses: pnpm/action-setup@v4
+        with:
+          # launcher 的 pnpm-workspace.yaml 只有设置项、没有 packages 字段，
+          # pnpm 9 会直接报 "packages field missing or empty"，10 才允许。
+          version: 10
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: '. -> target'
+
+      - name: 编译并打包
+        # 必须用 Windows PowerShell 5.1（pwsh 7 会把被清空的变量写成空字符串，
+        # cargo 解析 CARGO_PROFILE_RELEASE_CODEGEN_UNITS= 直接报错）。
+        shell: powershell
+        run: ./scripts/build-release.ps1 -SkipInstaller
+
+      - name: 改名（资产名带 ds.1，不出现上游品牌）
+        shell: pwsh
+        run: |
+          $zip = Get-ChildItem dist -Filter *.zip | Select-Object -First 1
+          if (-not $zip) { throw 'no zip in dist' }
+          Rename-Item $zip.FullName 'VDL-FSR-0.4.0-ds.1-win64.zip'
+          Get-ChildItem dist | Select-Object Name, Length
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vdl-fsr-ds-win64
+          path: |
+            dist/*.zip
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
