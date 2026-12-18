@@ -5,13 +5,23 @@
 [![Platform](https://img.shields.io/badge/platform-Windows%20x64-blue)](#requirements)
 [![GPU](https://img.shields.io/badge/GPU-AMD%20Radeon-red)](#requirements)
 [![License](https://img.shields.io/badge/license-GPL--3.0--or--later-green)](LICENSE)
-[![Release](https://img.shields.io/badge/release-v0.4.0-orange)](../../releases)
+[![Release](https://img.shields.io/badge/release-v0.5.0p1--ds.1-orange)](../../releases)
 
 AMD-focused compatibility layer and launcher for running the **Xbox Series version of the game** on Windows PC — with **FSR 4 upscaling**, **XeSS 2× / 3× frame generation**, a real-time **XeFGPacing** scheduler, and in-game performance overlays.
 
 > **Bring your own game copy.** This repository contains only source code, tools and documentation. It does **not** include game files, game assets, saves, caches, proprietary SDK binaries or anti-cheat bypasses. The project is independent of the game's developer/publisher and of AMD / Intel / Rockstar Games / Take-Two.
 
 ---
+
+## DualSense support in this fork
+
+This build adds a full **DualSense / PS5 pad parity stack** on top of upstream 0.5.0p1, on the same basis as the larp-amd and vodka-rdna ports:
+
+- **Adaptive triggers**: per-weapon trigger effects with strength control (`LARP_DS_TRIGGER_STRENGTH`), plus an R2 notch for racing.
+- **Light bar** colour and brightness, and **PS5 haptics** (`LARP_DS_HAPTICS`) with the vehicle-engine curve.
+- **Pad speaker** with endpoint volume, engine haptics, and the PS5 rumble curve.
+- **Adaptive speed limiter** (`LARP_DS_SPEED_LIMITER`), DualSense master switch (`LARP_DUALSENSE`), and logs behind `LARP_DS_LOG`.
+- **Touchpad gestures over SDL** (exclusive to this fork): pan, pinch and swipe act as mouse drag / zoom / D-pad, so the touchpad works without Steam Input. Configure with `LARP_DS_TOUCHPAD` (`off`, `gestures`, `cursor`).
 
 ## Why VDL-FSR
 
@@ -26,7 +36,7 @@ AMD-focused compatibility layer and launcher for running the **Xbox Series versi
 
 ## Quick start
 
-1. Download **`VDL-FSR-0.4.0-win64.zip`** from the [latest release](../../releases/latest) and extract it outside your game folder.
+1. Download **`VDL-FSR-0.5.0p1-ds.1-win64.zip`** from the [latest release](../../releases/latest) and extract it outside your game folder.
 2. Run **`vdl-fsr-launcher.exe`**.
 3. Select your game folder (the folder containing `MicrosoftGame.config`) and your VDL-FSR core if needed.
 4. Open **Runtimes** in the launcher and install or import the required runtimes:

@@ -8,6 +8,16 @@
 
 ---
 
+## 本 fork 的手柄改动
+
+在上游 0.5.0p1 的基础上，按 larp-amd、vodka-rdna 同一套基座补入完整的 **DualSense / PS5 手柄栈**：
+
+- **自适应扳机**：按武器下发扳机效果，力度可调（`LARP_DS_TRIGGER_STRENGTH`），赛车场景带 R2 notch。
+- **灯条**颜色与亮度，**PS5 触觉反馈**（`LARP_DS_HAPTICS`）含车辆引擎曲线。
+- **手柄扬声器**按系统端点音量出声，含引擎触觉与 PS5 震动曲线。
+- **自适应限速**（`LARP_DS_SPEED_LIMITER`）、DualSense 总开关（`LARP_DUALSENSE`），`LARP_DS_LOG` 打开日志。
+- **SDL 独占触摸板手势**（本 fork 独有）：平移、捏合、滑动分别映射为鼠标拖动 / 缩放 / 十字键，不依赖 Steam Input。用 `LARP_DS_TOUCHPAD` 配置（`off`、`gestures`、`cursor`）。
+
 ## 为什么选择 VDL-FSR
 
 - **AMD 单链路简化配置**：超分自动选型。RX 9000 使用 FSR 4 FP8；RX 7000 / 6000 在驱动达标时使用 FSR 4 INT8，否则自动回退 FSR 3.1.6。
@@ -21,7 +31,7 @@
 
 ## 快速开始
 
-1. 从 [Releases](../../releases/latest) 下载 **`VDL-FSR-0.4.0-win64.zip`**，解压到游戏目录之外的独立文件夹。
+1. 从 [Releases](../../releases/latest) 下载 **`VDL-FSR-0.5.0p1-ds.1-win64.zip`**，解压到游戏目录之外的独立文件夹。
 2. 运行 **`vdl-fsr-launcher.exe`**。
 3. 选择游戏目录（包含 `MicrosoftGame.config` 的文件夹）。
 4. 打开启动器 **运行库** 页，安装或导入必需运行库：
