@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-Builds and packages the portable Windows x64 release (vodka.exe and vodka-launcher.exe).
+Builds and packages the portable Windows x64 release (vdl-fsr.exe and VDL-FSR.exe).
 .DESCRIPTION
 Both programs are built from the current checkout with a fresh build ID (commit + time) that is
 compiled into them (apps/larp/build.rs, launcher/src-tauri/build.rs). Before and after zipping,
@@ -158,8 +158,8 @@ $launcherExe = Join-Path $launcherTargetDir 'release\larp-launcher.exe'
 $zen5TargetDir = Join-Path $TargetDir 'znver5'
 $zen5Exe = Join-Path $zen5TargetDir "$targetTriple\release\vodka.exe"
 # Game programs in the package: (file name in the package) = (built file).
-$gameExes = [ordered]@{ 'vodka.exe' = $exe }
-if (-not $NoZen5) { $gameExes['vodka-znver5.exe'] = $zen5Exe }
+$gameExes = [ordered]@{ 'vdl-fsr.exe' = $exe }
+if (-not $NoZen5) { $gameExes['vdl-fsr-znver5.exe'] = $zen5Exe }
 
 if ($SkipBuild) {
     foreach ($path in @(@($gameExes.Values) + $launcherExe)) {
@@ -237,16 +237,16 @@ if ($SkipBuild) {
 foreach ($name in $gameExes.Keys) {
     Assert-BuildId $name ([IO.File]::ReadAllBytes($gameExes[$name])) $buildId
 }
-Assert-BuildId 'vodka-launcher.exe' ([IO.File]::ReadAllBytes($launcherExe)) $buildId
+Assert-BuildId 'VDL-FSR.exe' ([IO.File]::ReadAllBytes($launcherExe)) $buildId
 
 # No replacement shaders in this repository or its release: the launcher and play.ps1 download
 # VODKA v0.6.1's own (scripts/shader-pack.sha256 lists them). Only that list is shipped.
 $shaderFiles = @()
 
 
-$package = 'vodka-rdna-win64'
+$package = 'VDL-FSR-win64'
 $zipName = "$package.zip"
-$setupName = 'VODKA-Setup.exe'
+$setupName = 'VDL-FSR-Setup.exe'
 $dist = Join-Path $repo 'dist'
 $release = Join-Path $dist $package
 $stage = Join-Path $dist ('.release-' + [guid]::NewGuid().ToString('N') + '.part')
@@ -254,7 +254,7 @@ $payload = Join-Path $stage $package
 $backup = Join-Path $stage 'previous'
 $makensis = if (-not $SkipInstaller) { Find-Makensis } else { $null }
 
-$rootFiles = @('vodka.exe', 'vodka-znver5.exe', 'vodka-launcher.exe', 'LICENSE', 'README.md', 'README.zh-CN.md', 'CHANGELOG.md', 'play.ps1')
+$rootFiles = @('vdl-fsr.exe', 'vdl-fsr-znver5.exe', 'VDL-FSR.exe', 'LICENSE', 'README.md', 'README.zh-CN.md', 'CHANGELOG.md', 'play.ps1')
 $subfolders = @{
     'scripts' = '^(get-runtimes\.ps1|shader-pack\.sha256)$'
     'licenses' = '^(D3D12MA-(LICENSE|NOTICES)|VI-Ultrawide-CREDITS)\.txt$'
@@ -316,7 +316,7 @@ try {
     foreach ($name in $gameExes.Keys) {
         Copy-Item -LiteralPath $gameExes[$name] -Destination (Join-Path $payload $name)
     }
-    Copy-Item -LiteralPath $launcherExe -Destination (Join-Path $payload 'vodka-launcher.exe')
+    Copy-Item -LiteralPath $launcherExe -Destination (Join-Path $payload 'VDL-FSR.exe')
     foreach ($name in $copies.Keys) {
         Copy-Item -LiteralPath (Join-Path $repo $copies[$name]) -Destination (Join-Path $payload $name)
     }
@@ -327,7 +327,7 @@ try {
     Add-Type -AssemblyName System.IO.Compression
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $zip = Join-Path $stage $zipName
-    $entryNames = @($gameExes.Keys) + @('vodka-launcher.exe') + @($copies.Keys) +
+    $entryNames = @($gameExes.Keys) + @('VDL-FSR.exe') + @($copies.Keys) +
         @($shaderFiles | ForEach-Object { "shader-replace/$($_.Name)" })
     $archive = [IO.Compression.ZipFile]::Open($zip, [IO.Compression.ZipArchiveMode]::Create)
     try {
@@ -346,7 +346,7 @@ try {
         foreach ($entry in $archive.Entries) { $entries[$entry.FullName] = $entry }
         $missing = @($entryNames | Where-Object { -not $entries.ContainsKey($_) })
         if ($missing) { throw "The zip is missing: $($missing -join ', ')." }
-        foreach ($name in @(@($gameExes.Keys) + 'vodka-launcher.exe')) {
+        foreach ($name in @(@($gameExes.Keys) + 'VDL-FSR.exe')) {
             $memory = New-Object IO.MemoryStream
             $stream = $entries[$name].Open()
             try { $stream.CopyTo($memory) } finally { $stream.Dispose() }
