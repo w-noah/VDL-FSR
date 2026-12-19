@@ -51,6 +51,16 @@ mod script;
 mod sdl;
 mod stats;
 
+/// The title build the DualSense hooks' addresses are for (Xbox Series
+/// master, 1.0.2.1).
+#[cfg(windows)]
+pub(crate) const DUALSENSE_BUILD: &str =
+    "b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93";
+
+/// DualSense PS5 Parity 1.3（Chris346logo/dualsense-ps5-parity）原样搬入的模块。
+#[cfg(windows)]
+pub(crate) mod dualsense;
+
 /// The documented errors.
 pub const DEVICE_DISCONNECTED: HRESULT = 0x838A_0001_u32 as i32;
 pub const DEVICE_NOT_FOUND: HRESULT = 0x838A_0002_u32 as i32;
@@ -190,15 +200,23 @@ pub fn xinput_connected() -> bool {
     }
 }
 
-/// Installs the DualSense adaptive-trigger, R2 vehicle notch, PS5 rumble curve,
-/// dynamic light bar and USB PadHaptics hooks (ported from larpcity/larp
-/// #1525/#1380/#1672). Call once the title is mapped, before it runs.
-pub fn install_dualsense_triggers() {
+/// Kept for the runner's call order. The pad's work moved to `dualsense`
+/// ([`install_dualsense_audio`]): SDL owns the pad and `dualsense` writes
+/// its triggers, light bar, motors, haptics, speaker and engine haptics.
+/// This fork's own HID hooks (`playstation::install_hook`, `ps5_trigger`,
+/// `vehicle_notch`, `vehicle_limiter`, `haptics`) are not installed.
+pub fn install_dualsense_triggers() {}
+
+/// Full DualSense PS5 Parity 1.3 (`dualsense`): trigger effects and light
+/// bar, the R2 notch, the adaptive speed limiter, PS5 motor levels, haptics
+/// at the PS5's gain and band limit, the pad's speaker, and the car's engine
+/// haptics. Requires SDL to own the pad (`sdl`). Call once the title is
+/// mapped, before it runs.
+pub fn install_dualsense_audio(blake3_hex: &str, base: usize) {
     #[cfg(windows)]
-    {
-        playstation::install_hook();
-        haptics::install();
-    }
+    dualsense::install(blake3_hex, base);
+    #[cfg(not(windows))]
+    let _ = (blake3_hex, base);
 }
 
 /// Stops rumble and releases DualSense adaptive triggers on all open
@@ -219,6 +237,7 @@ pub fn stop_playstation_rumble() -> bool {
 pub fn shutdown() {
     #[cfg(windows)]
     {
+        dualsense::release();
         haptics::stop();
         playstation::stop_rumble();
     }
@@ -306,6 +325,12 @@ trait Source: Send {
     /// Whether the pad in host slot `slot` is a PlayStation controller.
     fn pad_is_playstation(&self, _slot: usize) -> bool {
         false
+    }
+    /// The slot's touchpad since the last call, when it changed: the
+    /// fingers' points (normalized, right and down) and whether its click is
+    /// down. `None` where the source gives none (XInput knows no touchpad).
+    fn touchpad(&mut self, _slot: usize) -> Option<(touchpad::TouchFrame, bool)> {
+        None
     }
     /// Overlay the script after sampling host activity. Report its own B even during overlap.
     fn apply_script(&mut self, _slot_zero: &mut Option<PadState>) -> bool {
@@ -1583,6 +1608,8 @@ pub struct Hub {
     /// Newest pending motor request, packed by [`Feedback::motors`].
     rumble: AtomicU64,
     state: Mutex<State>,
+    /// A gesture's state per slot: the touchpad's fingers from poll to poll.
+    touchpads: Mutex<[touchpad::TouchpadTracker; PADS]>,
     /// A device callback returned.
     returned: Condvar,
 }
@@ -1623,6 +1650,7 @@ impl Hub {
                 pending: Vec::new(),
                 running: Vec::new(),
             }),
+            touchpads: Mutex::new(std::array::from_fn(|_| touchpad::TouchpadTracker::new())),
             returned: Condvar::new(),
         }));
         // SAFETY: just allocated and never freed; nothing else sees it yet.
@@ -1690,11 +1718,40 @@ impl Hub {
         lock(&self.state)
     }
 
+    /// Feeds the slots' touchpads what the source gave, and takes what the
+    /// gestures mean: the map's pan and pinch, and a virtual D-pad pulse.
+    fn touchpads(&self, touch: &[Option<(touchpad::TouchFrame, bool)>; PADS]) -> u32 {
+        let mode = touchpad::mode();
+        if mode == touchpad::TouchpadMode::Off {
+            return 0;
+        }
+        let map_open = crate::mouselook::map_active();
+        let settings_open = f10_open();
+        let now = Instant::now();
+        let mut trackers = lock(&self.touchpads);
+        let mut pulse = 0;
+        for (slot, touch) in touch.iter().enumerate() {
+            let Some(&(frame, clicked)) = touch.as_ref() else {
+                continue;
+            };
+            let packets = touchpad::packets_of(frame);
+            let out = trackers[slot].update(mode, &packets, clicked, map_open, settings_open, now);
+            if out.map_pan != [0.0, 0.0] {
+                menumouse::push_touch_drag(out.map_pan[0], out.map_pan[1]);
+            }
+            if out.map_zoom != 0 {
+                menumouse::push_zoom_wheel(out.map_zoom);
+            }
+            pulse |= out.pulse_buttons;
+        }
+        pulse
+    }
+
     /// Reads the host once; device callbacks run on the calling thread.
     fn poll(&self, auto: &mut AutoHid, reports: &mut Vec<(u64, PadState)>) {
         stats::poll_begins();
         let mode = playstation::mode();
-        let (mut pads, host_ids, ps_slots, keys, scripted, script_b) = {
+        let (mut pads, host_ids, ps_slots, keys, scripted, script_b, touch) = {
             let asked = Instant::now();
             let mut source = lock(&self.source);
             let wait = asked.elapsed();
@@ -1706,9 +1763,16 @@ impl Hub {
             let script_b = source.apply_script(&mut scripted);
             let typed = Instant::now();
             let keys = source.keys();
+            let touch: [_; PADS] = std::array::from_fn(|slot| source.touchpad(slot));
             stats::poll_host(wait, typed.elapsed());
-            (pads, host_ids, ps_slots, keys, scripted, script_b)
+            (pads, host_ids, ps_slots, keys, scripted, script_b, touch)
         };
+        let touch_pulse = self.touchpads(&touch);
+        if touch_pulse != 0 {
+            for pad in pads.iter_mut().flatten() {
+                pad.buttons |= touch_pulse;
+            }
+        }
         auto.sample_into(mode, &pads, &ps_slots, reports, playstation::pads_into);
         {
             let mut targets = lock(&self.motor_targets);

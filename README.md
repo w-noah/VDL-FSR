@@ -2,7 +2,7 @@
 
 **English** · [简体中文](README.zh-CN.md)
 
-[![Platform: Windows x64](https://img.shields.io/badge/platform-Windows%20x64-blue)](#requirements) [![GPU: AMD Radeon](https://img.shields.io/badge/GPU-AMD%20Radeon-red)](#requirements) [![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-green)](LICENSE) [![Release: v0.5.0p2](https://img.shields.io/badge/release-v0.5.0-p2-orange)](../../releases)
+[![Platform: Windows x64](https://img.shields.io/badge/platform-Windows%20x64-blue)](#requirements) [![GPU: AMD Radeon](https://img.shields.io/badge/GPU-AMD%20Radeon-red)](#requirements) [![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-green)](LICENSE) [![Release: v0.5.0p2-ds.1](https://img.shields.io/badge/release-v0.5.0p2--ds.1-orange)](../../releases)
 
 > **Highlights — built in:** **AMD Neural Rendering (NR · Mochizuki, experimental)** with a launcher switch, in-game **F10 → Neural Rendering** page and **F11** live toggle · **Intel XeSS 2× / 3× / 4× frame generation** with **XeFGPacing** and live **2× / 3× / 4× / Off** switching in F10.
 
@@ -11,6 +11,16 @@ AMD-focused compatibility layer and launcher for running the **Xbox Series versi
 > **Bring your own game copy.** This repository contains only source code, tools and documentation. It does **not** include game files, game assets, saves, caches, proprietary SDK binaries or anti-cheat bypasses. The project is independent of the game's developer/publisher and of AMD / Intel / NVIDIA.
 
 ---
+
+## DualSense support in this fork
+
+This build is upstream 0.5.0p2 plus a full **DualSense / PS5 pad parity stack**, ported on the same basis as the larp-amd and vodka-rdna ports:
+
+- **Adaptive triggers**: every effect the title sends (feedback, weapon, vibration, slope, multi-zone) reaches the pad, with strength control (`LARP_DS_TRIGGER_STRENGTH`) and an R2 throttle notch for driving.
+- **Light bar** colour, and **PS5 haptics** (`LARP_DS_HAPTICS`) with the vehicle-engine curve.
+- **Pad speaker** at the Windows endpoint volume, engine haptics, and the PS5 rumble curve.
+- **Adaptive speed limiter** (`LARP_DS_SPEED_LIMITER`), DualSense master switch (`LARP_DUALSENSE`), logs behind `LARP_DS_LOG`, and a haptics recording (`LARP_DS_RECORD`).
+- **Touchpad gestures over SDL** (unique to this fork): pan, pinch and swipe map to mouse drag, zoom and the D-pad, so the touchpad works without Steam Input. Configure with `LARP_DS_TOUCHPAD` (`off`, `gestures`, `cursor`).
 
 ## Why VDL-FSR
 
@@ -28,7 +38,7 @@ AMD-focused compatibility layer and launcher for running the **Xbox Series versi
 
 ## Quick start
 
-1. Download **`VDL-FSR-0.5.0p2-win64.zip`** from the [latest release](../../releases/latest) and extract it outside your game folder.
+1. Download **`VDL-FSR-0.5.0p2-ds.1-win64.zip`** from the [latest release](../../releases/latest) and extract it outside your game folder.
 2. Run **`vdl-fsr-launcher.exe`**.
 3. Select your game folder (the folder containing `MicrosoftGame.config`) and your VDL-FSR core if needed.
 4. Open **Runtimes** in the launcher and install or import the required runtimes:

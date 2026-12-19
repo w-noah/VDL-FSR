@@ -279,6 +279,31 @@ pub unsafe fn call_site(target: usize, old: &[u8; 5], hook: usize) -> Result<(),
     unsafe { patch(target, old, &new) }
 }
 
+/// Makes the conditional jump at `target` (the six bytes `old`: `0F 8x` and
+/// a 32-bit displacement) jump to `hook` instead of where it named. On an
+/// error the code is as it was.
+///
+/// # Safety
+/// `target` is a `Jcc rel32` in mapped code whose bytes are `old`; `hook`
+/// may be jumped to and lives as long as the process; no thread is
+/// executing those bytes (they go in before the title runs).
+pub unsafe fn jump_site(target: usize, old: &[u8; 6], hook: usize) -> Result<(), DetourError> {
+    if old[0] != 0x0F || old[1] & 0xF0 != 0x80 {
+        return Err(DetourError::OtherCode(target));
+    }
+    // SAFETY: mapped code, by contract.
+    if unsafe { std::slice::from_raw_parts(target as *const u8, 6) } != old {
+        return Err(DetourError::OtherCode(target));
+    }
+    // The displacement counts from the end of the six bytes, as `reach`'s
+    // from the end of five bytes at `target + 1`.
+    let to = reach(target + 1, hook)?;
+    let mut new = *old;
+    new[2..].copy_from_slice(&to.to_le_bytes());
+    // SAFETY: as this function's contract.
+    unsafe { patch(target, old, &new) }
+}
+
 /// `len` zeroed, writable bytes of ours that a 32-bit displacement in code
 /// near `target` reaches, for a table of the title's moved out of its
 /// image ([`patch`] then aims the instructions that address it). Never
