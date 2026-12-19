@@ -270,6 +270,7 @@ $makensis = if (-not $SkipInstaller) { Find-Makensis } else { $null }
 # The pack's manifest, rebuilt from the files being shipped (sorted, CRLF, two spaces).
 $shaderManifest = $null
 if ($shaderFiles.Count -gt 0) {
+    New-Item -ItemType Directory -Path $stage -Force | Out-Null
     $shaderManifest = Join-Path $stage 'shader-pack.sha256'
     $lines = $shaderFiles | Sort-Object Name | ForEach-Object {
         '{0}  {1}' -f (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant(), $_.Name
