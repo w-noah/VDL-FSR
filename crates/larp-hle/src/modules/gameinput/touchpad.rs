@@ -173,29 +173,6 @@ fn decode_pair(raw: &[u8], width: u16, height: u16) -> TouchFrame {
 
 /// Decodes capacitive touchpad frames from a Sony HID input report.
 /// Returns an empty batch for short Bluetooth reports or truncated buffers.
-pub(super) fn frame_from_sdl(points: [Option<(f32, f32)>; 2]) -> TouchFrame {
-    const WIDTH: u16 = 1920;
-    const HEIGHT: u16 = 1080;
-    let point = |point: Option<(f32, f32)>, id: u8| {
-        point.map(|(x, y)| TouchPoint {
-            id,
-            x: (x.clamp(0.0, 1.0) * f32::from(WIDTH - 1)).round() as u16,
-            y: (y.clamp(0.0, 1.0) * f32::from(HEIGHT - 1)).round() as u16,
-        })
-    };
-    TouchFrame {
-        width: WIDTH,
-        height: HEIGHT,
-        points: [point(points[0], 0), point(points[1], 1)],
-    }
-}
-
-pub(super) fn packets_of(frame: TouchFrame) -> TouchPackets {
-    let mut packets = TouchPackets::default();
-    packets.push(frame);
-    packets
-}
-
 pub(super) fn parse_report(pad: Sony, report: &[u8], bluetooth: bool) -> TouchPackets {
     let mut out = TouchPackets::default();
     let Some(&report_id) = report.first() else {

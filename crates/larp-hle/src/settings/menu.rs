@@ -1712,7 +1712,8 @@ fn show_nr(s: &State) {
     let at = s.menu.cursor[NR_PAGE].min(NR_ROWS.len().saturating_sub(1));
     let top = s.menu.top[NR_PAGE];
     let installed = super::nr::installed();
-    let live = super::nr::mounted();
+    let stopped = super::nr::stopped();
+    let live = super::nr::mounted() && !stopped;
     let live_badge = ui_lang::t("立即生效", "At once");
     let next_badge = ui_lang::t("重启生效", "Next start");
     let mut view_rows = Vec::with_capacity(VISIBLE);
@@ -1758,6 +1759,16 @@ fn show_nr(s: &State) {
             ui_lang::t(
                 "当前未安装神经渲染运行库，请先在启动器“运行库”页安装 AMD 神经渲染依赖。",
                 "Neural Rendering runtime is not installed. Install the AMD Neural Rendering dependencies from the launcher's Runtimes page first.",
+            )
+            .to_string(),
+        )
+    } else if stopped {
+        (
+            ui_lang::t("NR非正常，已停止", "NR stopped unexpectedly").to_string(),
+            Tone::Fixed,
+            ui_lang::t(
+                "望月（Mochizuki）运行异常，本次会话已停止输出；请重启游戏。",
+                "Mochizuki stopped after an error and stays off for this session; restart the game.",
             )
             .to_string(),
         )
@@ -1820,20 +1831,34 @@ fn show_nr(s: &State) {
         }
     };
 
-    let status = s.menu.note.clone().unwrap_or_else(|| {
-        if !installed {
-            ui_lang::t(
-                "未安装运行库，请先在启动器“运行库”页安装 AMD 神经渲染依赖。",
-                "Runtime missing · install the AMD Neural Rendering dependencies in the launcher's Runtimes page.",
-            )
-            .to_string()
-        } else if ui_lang::in_english() {
-            format!("Config: {}", super::nr::ini_display())
-        } else {
-            format!("配置：{}", super::nr::ini_display())
-        }
-    });
-    let status_tone = if installed { Tone::Later } else { Tone::Dim };
+    let status = if stopped {
+        ui_lang::t(
+            "NR非正常，已停止，请重启游戏。",
+            "NR stopped unexpectedly; restart the game.",
+        )
+        .to_string()
+    } else {
+        s.menu.note.clone().unwrap_or_else(|| {
+            if !installed {
+                ui_lang::t(
+                    "未安装运行库，请先在启动器“运行库”页安装 AMD 神经渲染依赖。",
+                    "Runtime missing · install the AMD Neural Rendering dependencies in the launcher's Runtimes page.",
+                )
+                .to_string()
+            } else if ui_lang::in_english() {
+                format!("Config: {}", super::nr::ini_display())
+            } else {
+                format!("配置：{}", super::nr::ini_display())
+            }
+        })
+    };
+    let status_tone = if stopped {
+        Tone::Fixed
+    } else if installed {
+        Tone::Later
+    } else {
+        Tone::Dim
+    };
     let keys = if !installed {
         key_items(&[
             ("↑↓", ui_lang::t("移动", "move")),
@@ -1879,7 +1904,7 @@ fn show_nr(s: &State) {
         status_tone,
         status_right: ui_lang::t("更改会自动保存", "Autosaved").to_string(),
         keys,
-        version: "0.4.0".to_string(),
+        version: "0.5.0p2".to_string(),
         total_settings: total_settings(s).to_string(),
         scroll: scroll_of(top, NR_ROWS.len()),
     });
@@ -2014,7 +2039,7 @@ fn show_controls(s: &State) {
         status_tone: Tone::Later,
         status_right: ui_lang::t("更改会自动保存", "Autosaved").to_string(),
         keys,
-        version: "0.4.0".to_string(),
+        version: "0.5.0p2".to_string(),
         total_settings: total_settings(s).to_string(),
         scroll: scroll_of(top, list.len()),
     });
@@ -2235,7 +2260,7 @@ fn show(s: &mut State) {
         status_tone,
         status_right: ui_lang::t("更改会自动保存", "Autosaved").to_string(),
         keys,
-        version: "0.4.0".to_string(),
+        version: "0.5.0p2".to_string(),
         total_settings: total_settings(s).to_string(),
         scroll: scroll_of(top, list.len()),
     });

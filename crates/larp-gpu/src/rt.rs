@@ -243,7 +243,13 @@ fn ready() -> Option<&'static Ready> {
 
 /// Whether the dispatches that trace are held back now (dropped, as before [`Ready`]): for
 /// `LARP_RT_HOLD_FRAMES` frames (60 on an AMD host, else 0) from the first one that traces,
-/// and again from the first after [`HOLD_GAP`] frames with none (a loading screen).
+/// and again from the first after [`HOLD_GAP`] frames with none in which the title built or
+/// rehydrated at least [`HOLD_WORLD_BUILDS`] bottom levels (a loading screen, [`rearm`]).
+///
+/// A gap without such builds (the pause menu, the map, the phone, a minimized window) does not
+/// hold them back: the world is the one already traced, and 60 frames without the title's ray
+/// tracing passes left their outputs and the denoiser's history unwritten, shown as coloured
+/// blotches over the scene and no sun shadows for about a second after closing the menu.
 ///
 /// port-gellhorn (gellhorn-050 387dc775, RESEARCH.md section 13): on an RX 7600 the device
 /// hung (DXGI_ERROR_DEVICE_HUNG) at the first frames that traced on entering the world, with
@@ -270,16 +276,203 @@ fn held() -> bool {
     }
     static START: AtomicU64 = AtomicU64::new(0);
     static LAST: AtomicU64 = AtomicU64::new(u64::MAX);
+    static LAST_BUILDS: AtomicU64 = AtomicU64::new(0);
     let now = crate::frame::current();
+    let builds = WORLD_BUILDS.load(Ordering::Relaxed);
     let last = LAST.swap(now, Ordering::Relaxed);
-    if last == u64::MAX || now > last.saturating_add(HOLD_GAP) {
+    let last_builds = LAST_BUILDS.swap(builds, Ordering::Relaxed);
+    if rearm(now, last, builds.wrapping_sub(last_builds)) {
         START.store(now, Ordering::Relaxed);
     }
     now < START.load(Ordering::Relaxed).saturating_add(frames)
 }
 
-/// Frames without a dispatch that traces after which [`held`] holds the next ones back again.
+/// Whether [`held`] starts holding back again at frame `now`, the last dispatch that traced
+/// having been at frame `last` (`u64::MAX`: none yet), with `builds` bottom levels built or
+/// rehydrated since: at the first, and after a gap of more than [`HOLD_GAP`] frames in which
+/// the title loaded a world ([`HOLD_WORLD_BUILDS`]).
+fn rearm(now: u64, last: u64, builds: u64) -> bool {
+    last == u64::MAX || (now > last.saturating_add(HOLD_GAP) && builds >= HOLD_WORLD_BUILDS)
+}
+
+#[cfg(test)]
+#[test]
+fn the_hold_rearms_after_a_loading_screen_but_not_after_a_menu() {
+    // The first frame that traces.
+    assert!(rearm(100, u64::MAX, 0));
+    // Tracing every frame, or a short gap.
+    assert!(!rearm(101, 100, 0));
+    assert!(!rearm(130, 100, 5_000));
+    // A long pause menu, map or minimized window: the world was not loaded again.
+    assert!(!rearm(2_000, 100, 0));
+    assert!(!rearm(2_000, 100, HOLD_WORLD_BUILDS - 1));
+    // A loading screen.
+    assert!(rearm(2_000, 100, HOLD_WORLD_BUILDS));
+}
+
+/// Frames without a dispatch that traces after which [`held`] may hold the next ones back again.
 const HOLD_GAP: u64 = 30;
+
+/// Bottom levels built or rehydrated during such a gap from which it is a world being loaded
+/// (and the next tracing frames are held back), not a menu over the same world.
+const HOLD_WORLD_BUILDS: u64 = 256;
+
+/// Bottom levels built or rehydrated by the title, for the process's life (not reset at the
+/// reports, unlike [`C`]): read by [`held`].
+static WORLD_BUILDS: AtomicU64 = AtomicU64::new(0);
+
+// ---- hold 回退填充：hold 期间不执行真实光追 dispatch，但把它的输出写成回退值，避免进世界瞬间黑屏 ----
+
+thread_local! {
+    /// 本次 bind 是否因 hold 走了回退（调用方不得执行真实 dispatch/draw）。
+    static HOLD_DROPPED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// 本次 bind 记录的待填充 root UAV 输出。
+    static HOLD_TARGETS: std::cell::RefCell<Vec<HoldFillTarget>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// 一个待回退填充的 root UAV 输出：`buffer` 从 `gpu` 起的 `bytes` 字节写成 `value`。
+struct HoldFillTarget {
+    buffer: ID3D12Resource,
+    gpu: u64,
+    bytes: u32,
+    value: u32,
+}
+
+/// `LARP_RT_HOLD_FILL`：`None` 关闭（恢复旧的整条丢弃）；`Some(0)` 默认开、按程序选回退值；
+/// `Some(v)` 强制用填充字 `v`（十六进制）。
+fn hold_fill_mode() -> Option<u32> {
+    static MODE: OnceLock<Option<u32>> = OnceLock::new();
+    *MODE.get_or_init(|| {
+        let mode = match std::env::var("LARP_RT_HOLD_FILL").ok().as_deref().map(str::trim) {
+            None => Some(0),
+            Some(v) if matches!(v.to_ascii_lowercase().as_str(), "0" | "off" | "false") => None,
+            Some(v) => Some(u32::from_str_radix(v.trim_start_matches("0x").trim_start_matches("0X"), 16).unwrap_or(0)),
+        };
+        if mode.is_some() {
+            tracing::info!(
+                "host ray tracing: held dispatches fill their root UAV outputs with fallbacks instead of being \
+                 dropped whole (LARP_RT_HOLD_FILL)"
+            );
+        }
+        mode
+    })
+}
+
+fn hold_fill_on() -> bool {
+    hold_fill_mode().is_some()
+}
+
+/// 回退填充字：阴影类程序填 1.0f（全亮），其余填 0xFFFFFFFF（未命中/远端哨兵）。
+fn hold_fill_value(hash: &str, mode: u32) -> u32 {
+    if mode != 0 {
+        return mode;
+    }
+    const LIT: [&str; 8] = [
+        "0873f80dd84a3c5c", // RaytraceShadows_Mixed
+        "17829ac71aab4e8d", // RTDistantShadowTraceTemporalUpsample4X32_Tiled
+        "32ed072b9f845048", // LaserLightShadowRaytracing
+        "559d9f0184e15fe3", // TraceShadowRays_Checkerboard
+        "a1b20bc47e3c9597", // RTDistantShadowTrace32_Tiled
+        "afeea48bbb9913ad", // RTDistantShadowTraceLeakPlugTemporalUpsample4X32_Tiled
+        "e8c962358d862e3f", // RTDistantShadowTraceLeakPlug32_Tiled
+        "f607780aa8e502d0", // IrradianceCache_ShadowTrace_WithFar
+    ];
+    if LIT.contains(&hash) { 0x3F80_0000 } else { 0xFFFF_FFFF }
+}
+
+/// bind 开始时复位本次 hold 状态与已记录的填充目标。
+pub(crate) fn hold_reset() {
+    HOLD_DROPPED.with(|c| c.set(false));
+    HOLD_TARGETS.with(|t| t.borrow_mut().clear());
+}
+
+/// 本次 bind 是否因 hold 走了回退（调用方应跳过真实 dispatch/draw）。
+pub(crate) fn hold_was_dropped() -> bool {
+    HOLD_DROPPED.with(|c| c.get())
+}
+
+fn hold_mark_dropped() {
+    HOLD_DROPPED.with(|c| c.set(true));
+}
+
+/// 记录一个回退填充目标（`root_uav` 绑定成功后由 `draw.rs` 调用）。
+pub(crate) fn hold_record(gpu: u64, bytes: u64, resource: &ID3D12Resource, hash: &str) {
+    let Some(mode) = hold_fill_mode() else { return };
+    let bytes = bytes & !3;
+    if bytes == 0 || bytes > u64::from(u32::MAX) {
+        return;
+    }
+    HOLD_TARGETS.with(|t| {
+        t.borrow_mut().push(HoldFillTarget {
+            buffer: resource.clone(),
+            gpu,
+            bytes: bytes as u32,
+            value: hold_fill_value(hash, mode),
+        })
+    });
+}
+
+/// 取走本次 bind 的 hold 标记：触发时返回 `true`（调用方跳过真实执行），并把记录的输出填充为回退值。
+pub(crate) fn hold_take_fill(list: &HostList) -> bool {
+    if !HOLD_DROPPED.with(|c| c.replace(false)) {
+        return false;
+    }
+    let targets = HOLD_TARGETS.with(|t| std::mem::take(&mut *t.borrow_mut()));
+    if !targets.is_empty() {
+        hold_fill(list, &targets);
+    }
+    true
+}
+
+/// [`FILL`] 的根签名：b0 两个常量（字数、填充字），u0 一个 root UAV。
+const FILL_ROOT: RootShape = RootShape { constants: 2, srvs: 0, uavs: 1 };
+
+/// 把 u0 指向的虚缓冲前 `words` 个 dword 全写成 `value`，一个线程一个 dword。
+const FILL: &str = r"
+cbuffer C : register(b0) { uint words; uint value; };
+RWByteAddressBuffer outb : register(u0);
+[numthreads(64, 1, 1)]
+void main(uint3 id : SV_DispatchThreadID) {
+    uint i = id.x;
+    if (i < words) outb.Store(i * 4u, value);
+}
+";
+
+fn fill_pass() -> Option<&'static Pass> {
+    static PASS: OnceLock<Option<Pass>> = OnceLock::new();
+    PASS.get_or_init(|| {
+        let host = host()?;
+        pass(&host.device, "hold fill", FILL, &FILL_ROOT)
+    })
+    .as_ref()
+}
+
+/// 把 `targets` 各自的范围用 [`FILL`] 写成回退值（UAV 屏障前后各一次）。
+fn hold_fill(list: &HostList, targets: &[HoldFillTarget]) {
+    let Some(p) = fill_pass() else { return };
+    p.bind(list);
+    for t in targets {
+        let words = t.bytes / 4;
+        if words == 0 {
+            continue;
+        }
+        let groups = words.div_ceil(64).clamp(1, MOST_GROUPS);
+        let constants = [words, t.value];
+        // SAFETY: an open list; the target buffer lives while `list` holds its shadow.
+        unsafe {
+            let l4 = list.list.cast::<ID3D12GraphicsCommandList4>().ok();
+            if let Some(l4) = &l4 {
+                l4.ResourceBarrier(&[pool_uav_barrier(&t.buffer)]);
+            }
+            list.list.SetComputeRoot32BitConstants(0, 2, constants.as_ptr().cast(), 0);
+            list.list.SetComputeRootUnorderedAccessView(1, t.gpu);
+            list.list.Dispatch(groups, 1, 1);
+            if let Some(l4) = &l4 {
+                l4.ResourceBarrier(&[pool_uav_barrier(&t.buffer)]);
+            }
+        }
+    }
+}
 
 /// [`Ready`] if it is made, without making it.
 fn made() -> Option<&'static Ready> {
@@ -1467,6 +1660,14 @@ pub(crate) fn structure(list: &HostList, title: Option<u64>, hash: &str, view: u
     let ready = made();
     if ready.is_some() && held() {
         count(hash, P_DROPPED);
+        if hold_fill_on() {
+            // hold 回退填充：绑定空 TLAS 让 bind 走完并记录输出，真实 dispatch 由 `hold_take_fill` 跳过并填充。
+            let ready = ready.unwrap();
+            hold_mark_dropped();
+            list.keep(&ready.empty);
+            count(hash, P_BOUND_EMPTY);
+            return Some((ready.empty_gpu, ready.copies.gpu));
+        }
         return None;
     }
     let Some(ready) = ready else {
@@ -2245,8 +2446,17 @@ impl Drop for Remake {
 /// (an in-place rebuild changes what a top level holds). False before [`Ready`] is made: the
 /// dispatch is dropped (counted for `hash`).
 pub(crate) fn heap_structures(list: &HostList, hash: &str) -> bool {
-    if made().is_none() || held() {
+    if made().is_none() {
         count(hash, P_DROPPED);
+        return false;
+    }
+    if held() {
+        count(hash, P_DROPPED);
+        if hold_fill_on() {
+            // hold 回退填充：不刷新堆结构槽（不会真的执行），让 bind 走完以便填充输出。
+            hold_mark_dropped();
+            return true;
+        }
         return false;
     }
     list.note_rt_read();
@@ -4070,6 +4280,9 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
                 _ => C_BUILDS,
             };
             C[counter].fetch_add(1, Ordering::Relaxed);
+            if matches!(counter, C_BUILDS | C_REHYDRATES) {
+                WORLD_BUILDS.fetch_add(1, Ordering::Relaxed);
+            }
             #[cfg(feature = "diagnostics")]
             if job.top {
                 let described = Arc::new(std::mem::take(&mut job.described));

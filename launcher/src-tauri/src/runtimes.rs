@@ -13,14 +13,14 @@ use tauri::{AppHandle, Emitter};
 use tempfile::NamedTempFile;
 use zip::ZipArchive;
 
-const MAX_DOWNLOAD: u64 = 512 * 1024 * 1024;
+const MAX_DOWNLOAD: u64 = 768 * 1024 * 1024;
 const MAX_MEMBER: u64 = 192 * 1024 * 1024;
 const MAX_BUNDLE: u64 = 1536 * 1024 * 1024;
 const MAX_BUNDLE_MEMBER: u64 = 256 * 1024 * 1024;
 const NR_BUNDLE_URL: &str =
     "https://github.com/HJY-hajiyang/VDL-FSR/releases/latest/download/VDL-FSR-NR-deps.zip";
 const NR_BUNDLE_SHA256: &str =
-    "f544aa42f1f98429df6dbed201a24134b625caa9a4c83b4f6360bc01f1289656";
+    "f8726ffed95e8969e53feab2455736c83987a56074a93a5cb09f025745feb0d5";
 const NR_WINMM_SHA256: &str =
     "e3e4fdbaa4b7dcf5775266295c5db5055c49c1d0df395168ba59ffd9d249394c";
 const NR_MOCHIZUKI_SHA256: &str =

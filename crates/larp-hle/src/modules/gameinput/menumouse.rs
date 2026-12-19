@@ -87,39 +87,6 @@ pub fn set_map_cursor_active(on: bool) {
     MAP_CURSOR_ACTIVE.store(on, Ordering::Relaxed);
 }
 
-/// A world-map pan from the DualSense touchpad (normalized screen
-/// coordinates, right and down), as a drag the map reader takes.
-pub(crate) fn push_touch_drag(dx: f32, dy: f32) {
-    if dx == 0.0 && dy == 0.0 {
-        return;
-    }
-    set_map_cursor_active(true);
-    let mut drag = lock(&DRAG);
-    let (prev, cur) = drag
-        .as_ref()
-        .map_or(([0.0, 0.0], [0.0, 0.0]), |d| (d.prev_norm, d.cur_norm));
-    let cur_norm = [
-        (cur[0] + dx).clamp(0.0, 1.0),
-        (cur[1] + dy).clamp(0.0, 1.0),
-    ];
-    *drag = Some(DragStep {
-        prev_norm: prev,
-        cur_norm,
-        dx_px: (dx * 1920.0).round() as i32,
-        dy_px: (dy * 1080.0).round() as i32,
-    });
-}
-
-/// A world-map zoom step from the DualSense touchpad's two fingers
-/// (`WM_MOUSEWHEEL` units), when the map reads the wheel.
-pub(crate) fn push_zoom_wheel(delta: i32) {
-    if delta == 0 || !crate::mouselook::map_zoom_hooked() {
-        return;
-    }
-    set_map_cursor_active(true);
-    ZOOM_WHEEL.fetch_add(delta, Ordering::Relaxed);
-}
-
 /// The wheel's delta on the map since it was last taken (positive: in).
 pub fn take_zoom_wheel() -> i32 {
     ZOOM_WHEEL.swap(0, Ordering::AcqRel)

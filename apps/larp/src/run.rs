@@ -283,10 +283,6 @@ pub fn run(
     crate::hooks::streamed_final(&hash, image.base());
     larp_hle::mouselook::install_for(&hash, image.base());
     larp_hle::vehicle::install_for(&hash, image.base());
-    // DualSense PS5 Parity 1.3: the pad's own reports through SDL
-    // (`LARP_DUALSENSE=0` leaves it out; `LARP_DS_HID=1` gives the pad back
-    // to this fork's native HID reader).
-    larp_hle::modules::gameinput::install_dualsense_audio(&hash, image.base());
     // Waking the title's job workers at its main thread's task-graph joins
     // (`LARP_JOIN_WAKE`, auto-on at 12+ logical threads; 0 disables).
     // SAFETY: the mapped title image; no title thread runs yet.

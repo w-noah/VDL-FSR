@@ -1,6 +1,6 @@
 import { advancedEngineFields, advancedGroup, advancedGroups, advancedOverrideFields, icons } from '../../controls'
 import { LAUNCHER_LANGUAGES, t } from '../../i18n'
-import { NR_HINT, NR_LABEL, nrDepsWarning, nrToggleHtml } from '../../nr'
+import { NR_HINT, nrDepsWarning, nrLabelHtml, nrToggleHtml } from '../../nr'
 import { renderFieldByKey, renderPathSettingRow, tx } from '../../render'
 import { renderUiScaleControl } from '../../scale'
 import { state } from '../../state'
@@ -100,7 +100,7 @@ function nrSettingRow(): string {
   return `<div class="setting-row" data-row-key="nrEnabled">
     <div class="setting-info">
       <div class="setting-label-row">
-        <span class="setting-label">${esc(t(NR_LABEL))}</span>
+        <span class="setting-label">${nrLabelHtml()}</span>
       </div>
       <p class="setting-desc">${esc(t(NR_HINT))}</p>
       ${warning}

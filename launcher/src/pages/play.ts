@@ -2,7 +2,7 @@ import { backendText } from '../backend-text'
 import { FSR4_UNSUPPORTED_NOTE, icons, segmentedTitleControls } from '../controls'
 import { updateFrameMetrics } from '../frameMetrics'
 import { getLanguage, t } from '../i18n'
-import { NR_HINT, NR_LABEL, nrDepsWarning, nrToggleHtml } from '../nr'
+import { NR_HINT, nrDepsWarning, nrLabelHtml, nrToggleHtml } from '../nr'
 import {
   compactGpuName,
   displayChoice,
@@ -201,10 +201,10 @@ function renderQuickGraphicsInner(): string {
   const generatorDisabled = getFieldDimState('frame_generator').disabled
   const generatorNote = frameGeneratorLocked()
     ? `<small class="quick-warn">${tx(FSR4_UNSUPPORTED_NOTE)}</small>` : ''
-  const row = (label: string, hint: string, control: string, note = ''): string => `
+  const row = (label: string, hint: string, control: string, note = '', labelHtml = false): string => `
     <div class="quick-item">
       <div class="quick-copy">
-        <span class="quick-label">${esc(label)}</span>
+        <span class="quick-label">${labelHtml ? label : esc(label)}</span>
         ${hint ? `<small class="quick-hint">${esc(hint)}</small>` : ''}
       </div>
       <div class="quick-pair">${control}</div>
@@ -224,8 +224,8 @@ function renderQuickGraphicsInner(): string {
       renderSegmentedHtml('setting', 'frame_generation', fg, frameGenerationOptions()) + generatorSelect(generatorDisabled),
       generatorNote)}
     ${row(t('FPS cap'), '', renderSegmentedHtml('setting', 'frame_rate', settingValue('frame_rate'), segmentedTitleControls.frame_rate))}
-    ${state.nrSupported ? row(t(NR_LABEL), t(NR_HINT), nrToggleHtml(),
-      state.nrDepsReady ? '' : `<small class="quick-warn">${esc(nrDepsWarning())}</small>`) : ''}
+    ${state.nrSupported ? row(nrLabelHtml(), t(NR_HINT), nrToggleHtml(),
+      state.nrDepsReady ? '' : `<small class="quick-warn">${esc(nrDepsWarning())}</small>`, true) : ''}
   </div>`
 }
 

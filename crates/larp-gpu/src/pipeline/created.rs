@@ -349,10 +349,35 @@ pub(crate) fn save() -> Option<std::io::Result<(usize, usize)>> {
     Some(Ok((count, disk.keys.len())))
 }
 
+// Keep the full digest for the shared registry. The on-disk list uses
+// only its first 16 hex digits. Resolve each container on first use.
+pub(super) enum StoredShader {
+    Bytes(blake3::Hash, Vec<u8>),
+    Shared(Arc<Shader>),
+}
+
+impl StoredShader {
+    pub(super) fn resolve(&mut self, stage: &'static str) -> Arc<Shader> {
+        match self {
+            Self::Shared(shader) => Arc::clone(shader),
+            Self::Bytes(hash, bytes) => {
+                let shader = super::shared_shader(stage, *hash, std::borrow::Cow::Owned(std::mem::take(bytes)));
+                *self = Self::Shared(Arc::clone(&shader));
+                shader
+            }
+        }
+    }
+}
+
+fn parse_shaders(bytes: &[u8]) -> (HashMap<String, StoredShader>, u64) {
+    parse_index(bytes, |hash, data| StoredShader::Bytes(hash, data.to_vec()))
+}
+
 /// The stored containers of a file's bytes by their hash as logged, and
 /// the length up to the last whole one. Parallelizes blake3 hashing across
 /// up to 8 threads for large shader stores (`larpcity/larp#4038`).
-fn parse_shaders(bytes: &[u8]) -> (HashMap<String, Vec<u8>>, u64) {
+/// Index-only callers can discard the payload without copying it.
+fn parse_index<T>(bytes: &[u8], keep: impl Fn(blake3::Hash, &[u8]) -> T) -> (HashMap<String, T>, u64) {
     if !bytes.starts_with(SHADERS_TAG) {
         return (HashMap::new(), 0);
     }
@@ -371,14 +396,15 @@ fn parse_shaders(bytes: &[u8]) -> (HashMap<String, Vec<u8>>, u64) {
     let mut stored = HashMap::with_capacity(slices.len());
     if threads <= 1 || bytes.len() < 256 * 1024 {
         for container in slices {
-            stored.insert(blake3::hash(container).to_hex()[..16].to_owned(), container.to_vec());
+            let hash = blake3::hash(container);
+            stored.insert(hash.to_hex()[..16].to_owned(), keep(hash, container));
         }
         return (stored, whole as u64);
     }
     let chunk_size = (slices.len() / (threads * 4)).clamp(16, 256);
     let chunks: Vec<&[&[u8]]> = slices.chunks(chunk_size).collect();
     let next_chunk = std::sync::atomic::AtomicUsize::new(0);
-    let results: Vec<Mutex<Option<Vec<String>>>> = (0..chunks.len()).map(|_| Mutex::new(None)).collect();
+    let results: Vec<Mutex<Option<Vec<blake3::Hash>>>> = (0..chunks.len()).map(|_| Mutex::new(None)).collect();
     std::thread::scope(|s| {
         for _ in 0..threads {
             s.spawn(|| loop {
@@ -386,7 +412,7 @@ fn parse_shaders(bytes: &[u8]) -> (HashMap<String, Vec<u8>>, u64) {
                 let Some(&chunk) = chunks.get(idx) else { break };
                 let mut hashes = Vec::with_capacity(chunk.len());
                 for &container in chunk {
-                    hashes.push(blake3::hash(container).to_hex()[..16].to_owned());
+                    hashes.push(blake3::hash(container));
                 }
                 *results[idx].lock().unwrap_or_else(|e| e.into_inner()) = Some(hashes);
             });
@@ -395,7 +421,7 @@ fn parse_shaders(bytes: &[u8]) -> (HashMap<String, Vec<u8>>, u64) {
     for (chunk, slot) in chunks.into_iter().zip(results) {
         let hashes = slot.into_inner().unwrap_or_else(|e| e.into_inner()).expect("all chunks hashed");
         for (&container, hash) in chunk.iter().zip(hashes) {
-            stored.insert(hash, container.to_vec());
+            stored.insert(hash.to_hex()[..16].to_owned(), keep(hash, container));
         }
     }
     (stored, whole as u64)
@@ -403,7 +429,7 @@ fn parse_shaders(bytes: &[u8]) -> (HashMap<String, Vec<u8>>, u64) {
 
 /// The container of every shader a listed creation names, by its hash as
 /// logged; empty with no cache folder or no file.
-pub(crate) fn containers() -> HashMap<String, Vec<u8>> {
+pub(crate) fn containers() -> HashMap<String, StoredShader> {
     let Some(dir) = super::blobs::dir() else { return HashMap::new() };
     parse_shaders(&std::fs::read(dir.join(SHADERS_FILE)).unwrap_or_default()).0
 }
@@ -661,8 +687,11 @@ mod shipped_tests {
         store_containers(&dir, &[(hash_of(&a), a.clone())]).unwrap();
         store_containers(&dir, &[(hash_of(&b), b.clone())]).unwrap();
         let (stored, _) = parse_shaders(&std::fs::read(dir.join(SHADERS_FILE)).unwrap());
-        assert_eq!(stored.get(&hash_of(&a)), Some(&a));
-        assert_eq!(stored.get(&hash_of(&b)), Some(&b));
+        for bytes in [&a, &b] {
+            let Some(StoredShader::Bytes(hash, data)) = stored.get(&hash_of(bytes)) else { panic!("missing shader") };
+            assert_eq!(data, bytes);
+            assert_eq!(*hash, blake3::hash(bytes));
+        }
         let _ = std::fs::remove_dir_all(&root);
     }
 }

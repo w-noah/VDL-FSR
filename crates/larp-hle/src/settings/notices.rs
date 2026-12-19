@@ -31,9 +31,14 @@ struct NoticeState {
     nr_on: bool,
     log_path: Option<PathBuf>,
     log_pos: u64,
+    fault_log_path: Option<PathBuf>,
+    fault_log_pos: u64,
     output_seen: bool,
     running_pending: bool,
     running_shown: bool,
+    fault_seen: bool,
+    fault_pending: bool,
+    fault_shown: bool,
 }
 
 static STATE: Mutex<Option<NoticeState>> = Mutex::new(None);
@@ -53,7 +58,7 @@ fn splash_notice() {
                 "F10 Menu · F11 Neural Rendering · F9 Performance",
             )
             .to_string(),
-            tag: "0.4.0".to_string(),
+            tag: "0.5.0p2".to_string(),
             accent: NoteAccent::Brand,
         },
     );
@@ -71,6 +76,22 @@ fn running_notice() {
             .to_string(),
             tag: ui_lang::t("运行中", "LIVE").to_string(),
             accent: NoteAccent::On,
+        },
+    );
+}
+
+fn fault_notice() {
+    show_note_at(
+        NotePlace::TopRight,
+        NoteCard {
+            title: ui_lang::t("NR非正常，已停止", "Neural Rendering stopped unexpectedly").to_string(),
+            detail: ui_lang::t(
+                "望月（Mochizuki）运行异常 · 请重启游戏",
+                "Mochizuki stopped after an error · restart the game",
+            )
+            .to_string(),
+            tag: ui_lang::t("已停止", "STOPPED").to_string(),
+            accent: NoteAccent::Off,
         },
     );
 }
@@ -131,6 +152,33 @@ fn poll_nr_output(s: &mut NoticeState) -> bool {
         || text.contains("state=on reason=nr-output")
 }
 
+/// Reads newly appended bytes from the AMD-NR backend log and reports whether
+/// Mochizuki hit a fatal error and stopped for the rest of this session.
+fn poll_nr_fault(s: &mut NoticeState) -> bool {
+    let Some(path) = &s.fault_log_path else { return false };
+    let Ok(len) = fs::metadata(path).map(|m| m.len()) else { return false };
+    if len < s.fault_log_pos {
+        s.fault_log_pos = 0;
+    }
+    if len == s.fault_log_pos {
+        return false;
+    }
+    let Ok(mut file) = File::open(path) else { return false };
+    if file.seek(SeekFrom::Start(s.fault_log_pos)).is_err() {
+        return false;
+    }
+    let want = (len - s.fault_log_pos).min(256 * 1024) as usize;
+    let mut buf = vec![0u8; want];
+    let Ok(read) = file.read(&mut buf) else { return false };
+    if read == 0 {
+        return false;
+    }
+    s.fault_log_pos += read as u64;
+    let text = String::from_utf8_lossy(&buf[..read]);
+    text.contains("mochizuki stopped after an error")
+        || text.contains("mochizuki stays off for this session")
+}
+
 /// Called from every game-input poll (F10 menu open flag included).
 pub(crate) fn tick(menu_open: bool) {
     let mut guard = STATE.lock().unwrap_or_else(|e| e.into_inner());
@@ -139,10 +187,17 @@ pub(crate) fn tick(menu_open: bool) {
     if guard.is_none() {
         let mut hide = [None; 3];
         hide[HIDE_BOTTOM_LEFT] = Some(now + Duration::from_millis(4800));
-        let log_path = std::env::current_exe()
+        let exe_dir = std::env::current_exe()
             .ok()
-            .and_then(|p| p.parent().map(|d| d.join("OptiScaler.log")));
+            .and_then(|p| p.parent().map(|d| d.to_path_buf()));
+        let log_path = exe_dir.as_ref().map(|d| d.join("OptiScaler.log"));
         let log_pos = log_path
+            .as_ref()
+            .and_then(|p| fs::metadata(p).ok())
+            .map(|m| m.len())
+            .unwrap_or(0);
+        let fault_log_path = exe_dir.as_ref().map(|d| d.join("lmxxf_backend.log"));
+        let fault_log_pos = fault_log_path
             .as_ref()
             .and_then(|p| fs::metadata(p).ok())
             .map(|m| m.len())
@@ -161,9 +216,14 @@ pub(crate) fn tick(menu_open: bool) {
             nr_on: initial_enabled,
             log_path,
             log_pos,
+            fault_log_path,
+            fault_log_pos,
             output_seen: false,
             running_pending: false,
             running_shown: false,
+            fault_seen: false,
+            fault_pending: false,
+            fault_shown: false,
         });
         if initial_enabled {
             splash_notice();
@@ -197,18 +257,31 @@ pub(crate) fn tick(menu_open: bool) {
             }
         }
 
-        if !s.output_seen && poll_nr_output(s) {
+        if !s.fault_seen && poll_nr_fault(s) {
+            s.fault_seen = true;
+            s.fault_pending = true;
+            super::nr::mark_stopped();
+        }
+        if !s.fault_seen && !s.output_seen && poll_nr_output(s) {
             s.output_seen = true;
             s.running_pending = true;
         }
-        if s.running_pending && !menu_open && !s.running_shown {
+        if s.fault_pending && !menu_open && !s.fault_shown {
+            s.fault_pending = false;
+            s.fault_shown = true;
+            s.running_pending = false;
+            fault_notice();
+            s.hide[HIDE_TOP_RIGHT] = Some(now + Duration::from_millis(7000));
+        } else if s.running_pending && !menu_open && !s.running_shown {
             s.running_pending = false;
             s.running_shown = true;
             running_notice();
             s.hide[HIDE_TOP_RIGHT] = Some(now + Duration::from_millis(4200));
         }
     }
-    larp_gpu::overlay::perf::set_nr_running(s.initial_enabled && s.nr_on && s.output_seen);
+    larp_gpu::overlay::perf::set_nr_running(
+        s.initial_enabled && s.nr_on && s.output_seen && !super::nr::stopped(),
+    );
 
     for (index, place) in HIDE_PLACES {
         if let Some(due) = s.hide[index] {

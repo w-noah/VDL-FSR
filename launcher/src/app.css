@@ -2343,6 +2343,7 @@ dialog::backdrop { background: rgba(4, 5, 7, 0.62); -webkit-backdrop-filter: blu
 }
 
 /* Neural Rendering toggle: muted grey when its runtime is not installed. */
+.nr-experimental { color: var(--warn); font-weight: 650; }
 .nr-segmented .seg-btn:disabled { opacity: 0.55; color: var(--fg-muted); }
 .nr-segmented .seg-btn:disabled[aria-checked="true"] {
   background: rgba(255, 255, 255, 0.14);

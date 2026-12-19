@@ -183,7 +183,10 @@ fn extra_retention(variant: bool) -> bool {
         return false;
     }
     static EXHAUSTED: AtomicBool = AtomicBool::new(false);
-    if EXHAUSTED.load(Ordering::Relaxed) { return false; }
+    // Extra retention must not bypass a card stop from either preload group.
+    if PRELOAD.card_stopped.load(Ordering::Relaxed) || EXHAUSTED.load(Ordering::Relaxed) {
+        return false;
+    }
     if !avail_memory_headroom().is_some_and(|(commit, physical)| commit.min(physical) >= PRELOAD_UNSEEN_FLOOR_BYTES) {
         if !EXHAUSTED.swap(true, Ordering::Relaxed) {
             tracing::info!("pipelines: stopped extra graphics retention at the 4 GiB memory floor");
@@ -193,62 +196,94 @@ fn extra_retention(variant: bool) -> bool {
     true
 }
 
-static PRELOAD_RAM_CHECKS: AtomicU64 = AtomicU64::new(0);
-static PRELOAD_UNSEEN_EXHAUSTED: AtomicBool = AtomicBool::new(false);
-static PRELOAD_DRAWN_EXHAUSTED: AtomicBool = AtomicBool::new(false);
+// Drawn and unseen pipelines have different RAM floors. With a shared
+// counter, alternating requests can put every sample in the same group.
+struct PreloadGroup {
+    checks: AtomicU64,
+    exhausted: AtomicBool,
+}
+
+impl PreloadGroup {
+    const fn new() -> Self {
+        Self { checks: AtomicU64::new(0), exhausted: AtomicBool::new(false) }
+    }
+}
+
+struct PreloadChecks {
+    drawn: PreloadGroup,
+    unseen: PreloadGroup,
+    card_stopped: AtomicBool,
+}
+
+impl PreloadChecks {
+    const fn new() -> Self {
+        Self {
+            drawn: PreloadGroup::new(),
+            unseen: PreloadGroup::new(),
+            card_stopped: AtomicBool::new(false),
+        }
+    }
+
+    fn allows(
+        &self,
+        tier: u8,
+        floor: u64,
+        memory: impl FnOnce() -> Option<(u64, u64)>,
+        figures: impl FnOnce() -> Option<(u64, u64)>,
+    ) -> bool {
+        let group = if tier == TIER_DRAWN { &self.drawn } else { &self.unseen };
+        if self.card_stopped.load(Ordering::Relaxed) || group.exhausted.load(Ordering::Relaxed) {
+            return false;
+        }
+        const SAMPLE_STRIDE: u64 = 32;
+        if group.checks.fetch_add(1, Ordering::Relaxed).is_multiple_of(SAMPLE_STRIDE) {
+            let headroom = memory();
+            if !headroom_allows_preload(headroom, floor) {
+                if !group.exhausted.swap(true, Ordering::Relaxed) {
+                    let (commit_mb, phys_mb) = headroom.map_or((0, 0), |(c, p)| (c >> 20, p >> 20));
+                    tracing::info!(
+                        tier,
+                        floor_mb = floor >> 20,
+                        avail_commit_mb = commit_mb,
+                        avail_phys_mb = phys_mb,
+                        "pipelines: RAM headroom reached preload safety floor; remaining pipelines in this group will load on demand"
+                    );
+                }
+                return false;
+            }
+            let card = figures();
+            if !card_allows_preload(card) {
+                if !self.card_stopped.swap(true, Ordering::Relaxed) {
+                    let (budget_mb, used_mb) = card.map_or((0, 0), |(b, u)| (b >> 20, u >> 20));
+                    tracing::info!(
+                        tier,
+                        card_used_mb = used_mb,
+                        card_budget_mb = budget_mb,
+                        ceiling_mb = (budget_mb / 10) * PRELOAD_CARD_TENTHS,
+                        "pipelines: card memory reached the preload ceiling; the remaining preloads load on demand"
+                    );
+                }
+                return false;
+            }
+        }
+        true
+    }
+}
+
+static PRELOAD: PreloadChecks = PreloadChecks::new();
 static PRELOAD_RAM_SKIPPED: AtomicU64 = AtomicU64::new(0);
-/// The card's memory, not RAM, stopped the preload ([`card_allows_preload`]).
-static PRELOAD_CARD_STOPPED: AtomicBool = AtomicBool::new(false);
 
 fn preload_allowed_for(tier: u8) -> bool {
-    let mode = preload_no_depth_mode();
-    let Some(floor) = preload_floor_for(mode, tier) else {
+    let Some(floor) = preload_floor_for(preload_no_depth_mode(), tier) else {
         return false;
     };
-    let exhausted = if tier == TIER_DRAWN {
-        &PRELOAD_DRAWN_EXHAUSTED
-    } else {
-        &PRELOAD_UNSEEN_EXHAUSTED
-    };
-    if exhausted.load(Ordering::Relaxed) {
+    let allowed = PRELOAD.allows(tier, floor, avail_memory_headroom, || {
+        crate::cardmem::figures().map(|f| (f.budget, f.used))
+    });
+    if !allowed {
         PRELOAD_RAM_SKIPPED.fetch_add(1, Ordering::Relaxed);
-        return false;
     }
-    const SAMPLE_STRIDE: u64 = 32;
-    if PRELOAD_RAM_CHECKS.fetch_add(1, Ordering::Relaxed).is_multiple_of(SAMPLE_STRIDE) {
-        let headroom = avail_memory_headroom();
-        if !headroom_allows_preload(headroom, floor) {
-            if !exhausted.swap(true, Ordering::Relaxed) {
-                let (commit_mb, phys_mb) = headroom.map_or((0, 0), |(c, p)| (c >> 20, p >> 20));
-                tracing::info!(
-                    tier,
-                    floor_mb = floor >> 20,
-                    avail_commit_mb = commit_mb,
-                    avail_phys_mb = phys_mb,
-                    "pipelines: RAM headroom reached preload safety floor; remaining unseen graphics_no_depth PSOs will load on demand"
-                );
-            }
-            PRELOAD_RAM_SKIPPED.fetch_add(1, Ordering::Relaxed);
-            return false;
-        }
-        let card = crate::cardmem::figures().map(|f| (f.budget, f.used));
-        if !card_allows_preload(card) {
-            PRELOAD_CARD_STOPPED.store(true, Ordering::Relaxed);
-            if !exhausted.swap(true, Ordering::Relaxed) {
-                let (budget_mb, used_mb) = card.map_or((0, 0), |(b, u)| (b >> 20, u >> 20));
-                tracing::info!(
-                    tier,
-                    card_used_mb = used_mb,
-                    card_budget_mb = budget_mb,
-                    ceiling_mb = (budget_mb / 10) * PRELOAD_CARD_TENTHS,
-                    "pipelines: card memory reached the preload ceiling; the remaining preloads load on demand"
-                );
-            }
-            PRELOAD_RAM_SKIPPED.fetch_add(1, Ordering::Relaxed);
-            return false;
-        }
-    }
-    true
+    allowed
 }
 
 /// What a host pipeline is made from, and the host pipeline once made.
@@ -1376,7 +1411,7 @@ fn listed() {
         // disk are passed over undescribed (`Pending::make`).
         super::manifest::load();
         let list = super::created::list();
-        let containers = super::created::containers();
+        let mut containers = super::created::containers();
         let with_variant = super::created::quads();
         let drawn_keys = prior_draws();
         let target_sets: HashSet<String> = list
@@ -1389,7 +1424,7 @@ fn listed() {
             let shaders: Option<Vec<Arc<Shader>>> = listed
                 .shaders
                 .iter()
-                .map(|(stage, hash)| containers.get(hash).map(|container| super::shader(stage, container)))
+                .map(|(stage, hash)| containers.get_mut(hash).map(|container| container.resolve(stage)))
                 .collect();
             let Some(shaders) = shaders else {
                 without_shader += 1;
@@ -1540,7 +1575,7 @@ fn progress() {
                         kept_compute = KEPT_COMPUTE.load(Ordering::Relaxed),
                         kept_preloaded = KEPT_PRELOADED.load(Ordering::Relaxed),
                         preload_ram_skipped = PRELOAD_RAM_SKIPPED.load(Ordering::Relaxed),
-                        preload_card_stopped = PRELOAD_CARD_STOPPED.load(Ordering::Relaxed),
+                        preload_card_stopped = PRELOAD.card_stopped.load(Ordering::Relaxed),
                         "pipelines: every queued one is made, the title gets its input"
                     );
                     super::shed_dxil();
@@ -1581,7 +1616,7 @@ fn progress_panel(made: u64, of: u64) -> crate::overlay::ProgressCard {
         count,
         progress,
         pressure: None,
-        version: "0.4.0".into(),
+        version: "0.5.0p2".into(),
     }
 }
 

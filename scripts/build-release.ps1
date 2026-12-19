@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-Builds and packages the portable Windows x64 release (vdl-fsr.exe and vdl-fsr-launcher.exe).
+Builds and packages the portable Windows x64 release (vodka.exe and vodka-launcher.exe).
 .DESCRIPTION
 Both programs are built from the current checkout with a fresh build ID (commit + time) that is
 compiled into them (apps/larp/build.rs, launcher/src-tauri/build.rs). Before and after zipping,
@@ -31,12 +31,6 @@ param(
     [switch]$SkipInstaller,
     [switch]$NoZen5,
     [switch]$AllowDirty,
-    # A folder of replacement shaders (`shader-replace` contents) to ship: the
-    # pack is not in this repository (scripts/get-runtimes.ps1 fetches it).
-    [string]$ShaderPack,
-    # A folder holding `created-pipelines.bin` and `quad-pipelines.txt` to ship
-    # (pipelines-list contents; also not in this repository).
-    [string]$PipelinesList,
     [switch]$Help
 )
 
@@ -151,9 +145,8 @@ $versions = [ordered]@{
     'launcher/src-tauri/Cargo.toml' = $version
     'launcher/src-tauri/tauri.conf.json' = (Get-Content -Raw (Join-Path $launcherDir 'src-tauri\tauri.conf.json') | ConvertFrom-Json).version
     'launcher/package.json' = (Get-Content -Raw (Join-Path $launcherDir 'package.json') | ConvertFrom-Json).version
+    'CHANGELOG.md' = ([regex]::Match((Get-Content -Raw (Join-Path $repo 'CHANGELOG.md')), '(?m)^## (\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)')).Groups[1].Value
 }
-# CHANGELOG.md is not compared: it tracks the larp title version this fork is
-# built on (1.4.x-pre), while the launcher keeps its own release version.
 if (-not $version -or @($versions.Values | Select-Object -Unique).Count -ne 1) {
     throw "Versions disagree: $(($versions.GetEnumerator() | ForEach-Object { "$($_.Key)=$($_.Value)" }) -join ', ')."
 }
@@ -164,8 +157,8 @@ $launcherExe = Join-Path $launcherTargetDir 'release\larp-launcher.exe'
 $zen5TargetDir = Join-Path $TargetDir 'znver5'
 $zen5Exe = Join-Path $zen5TargetDir "$targetTriple\release\vodka.exe"
 # Game programs in the package: (file name in the package) = (built file).
-$gameExes = [ordered]@{ 'vdl-fsr.exe' = $exe }
-if (-not $NoZen5) { $gameExes['vdl-fsr-znver5.exe'] = $zen5Exe }
+$gameExes = [ordered]@{ 'vodka.exe' = $exe }
+if (-not $NoZen5) { $gameExes['vodka-znver5.exe'] = $zen5Exe }
 
 if ($SkipBuild) {
     foreach ($path in @(@($gameExes.Values) + $launcherExe)) {
@@ -243,23 +236,16 @@ if ($SkipBuild) {
 foreach ($name in $gameExes.Keys) {
     Assert-BuildId $name ([IO.File]::ReadAllBytes($gameExes[$name])) $buildId
 }
-Assert-BuildId 'vdl-fsr-launcher.exe' ([IO.File]::ReadAllBytes($launcherExe)) $buildId
+Assert-BuildId 'vodka-launcher.exe' ([IO.File]::ReadAllBytes($launcherExe)) $buildId
 
-# No replacement shaders live in this repository: the pack comes from the upstream release
-# (-ShaderPack). Only the suffixes this engine reads are shipped (a `.dxil` container with its
-# `.views` and `.interface` declarations); upstream packs also carry `.cbvs` / `.srvs` /
-# `.tsrvs` / `.tuavs` files, which both the upstream and this build refuse, so they stay out.
-# The list below is regenerated from the pack, so scripts\shader-pack.sha256 always matches the
-# files that shipped and the launcher's "foreign files" check has nothing to report.
-$shaderFiles = @(if ($ShaderPack) {
-    Get-ChildItem -LiteralPath $ShaderPack -File |
-        Where-Object { $_.Name -match '^[0-9a-f]{16}\.(vertex|pixel|compute|mesh)\.(dxil|views|interface)$' }
-})
+# No replacement shaders in this repository or its release: the launcher and play.ps1 download
+# VODKA v0.6.1's own (scripts/shader-pack.sha256 lists them). Only that list is shipped.
+$shaderFiles = @()
 
 
-$package = 'VDL-FSR-win64'
+$package = 'vodka-rdna-win64'
 $zipName = "$package.zip"
-$setupName = 'VDL-FSR-Setup.exe'
+$setupName = 'VODKA-Setup.exe'
 $dist = Join-Path $repo 'dist'
 $release = Join-Path $dist $package
 $stage = Join-Path $dist ('.release-' + [guid]::NewGuid().ToString('N') + '.part')
@@ -267,17 +253,7 @@ $payload = Join-Path $stage $package
 $backup = Join-Path $stage 'previous'
 $makensis = if (-not $SkipInstaller) { Find-Makensis } else { $null }
 
-# The pack's manifest, rebuilt from the files being shipped (sorted, CRLF, two spaces).
-$shaderManifest = $null
-if ($shaderFiles.Count -gt 0) {
-    $shaderManifest = Join-Path $stage 'shader-pack.sha256'
-    $lines = $shaderFiles | Sort-Object Name | ForEach-Object {
-        '{0}  {1}' -f (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant(), $_.Name
-    }
-    [IO.File]::WriteAllText($shaderManifest, (($lines -join "`r`n") + "`r`n"))
-}
-
-$rootFiles = @('vdl-fsr.exe', 'vdl-fsr-znver5.exe', 'vdl-fsr-launcher.exe', 'LICENSE', 'README.md', 'README.zh-CN.md', 'CHANGELOG.md', 'play.ps1')
+$rootFiles = @('vodka.exe', 'vodka-znver5.exe', 'vodka-launcher.exe', 'LICENSE', 'README.md', 'README.zh-CN.md', 'CHANGELOG.md', 'play.ps1')
 $subfolders = @{
     'scripts' = '^(get-runtimes\.ps1|shader-pack\.sha256)$'
     'licenses' = '^(D3D12MA-(LICENSE|NOTICES)|VI-Ultrawide-CREDITS)\.txt$'
@@ -290,7 +266,7 @@ $copies = [ordered]@{
     'play.ps1' = 'scripts\play.ps1'
     'CHANGELOG.md' = 'CHANGELOG.md'
     'scripts/get-runtimes.ps1' = 'scripts\get-runtimes.ps1'
-    'scripts/shader-pack.sha256' = $(if ($shaderManifest) { $shaderManifest } else { 'scripts\shader-pack.sha256' })
+    'scripts/shader-pack.sha256' = 'scripts\shader-pack.sha256'
     'licenses/D3D12MA-LICENSE.txt' = 'crates\larp-gpu\d3d12ma\LICENSE.txt'
     'licenses/D3D12MA-NOTICES.txt' = 'crates\larp-gpu\d3d12ma\NOTICES.txt'
     'licenses/VI-Ultrawide-CREDITS.txt' = 'crates\larp-ultrawide\CREDITS.txt'
@@ -301,12 +277,6 @@ $copies = [ordered]@{
 foreach ($name in @('created-pipelines.bin', 'quad-pipelines.txt')) {
     if (Test-Path -LiteralPath (Join-Path $repo "pipelines-list\$name") -PathType Leaf) {
         $copies["pipelines-list/$name"] = "pipelines-list\$name"
-    }
-}
-if ($PipelinesList) {
-    foreach ($name in @('created-pipelines.bin', 'quad-pipelines.txt')) {
-        $source = Join-Path $PipelinesList $name
-        if (Test-Path -LiteralPath $source -PathType Leaf) { $copies["pipelines-list/$name"] = $source }
     }
 }
 if (Test-Path -LiteralPath (Join-Path $repo 'pipelines-list\created-shaders.bin')) {
@@ -345,23 +315,18 @@ try {
     foreach ($name in $gameExes.Keys) {
         Copy-Item -LiteralPath $gameExes[$name] -Destination (Join-Path $payload $name)
     }
-    Copy-Item -LiteralPath $launcherExe -Destination (Join-Path $payload 'vdl-fsr-launcher.exe')
+    Copy-Item -LiteralPath $launcherExe -Destination (Join-Path $payload 'vodka-launcher.exe')
     foreach ($name in $copies.Keys) {
-        $source = $copies[$name]
-        if (-not [IO.Path]::IsPathRooted($source)) { $source = Join-Path $repo $source }
-        Copy-Item -LiteralPath $source -Destination (Join-Path $payload $name)
+        Copy-Item -LiteralPath (Join-Path $repo $copies[$name]) -Destination (Join-Path $payload $name)
     }
-    if ($shaderFiles.Count -gt 0) {
-        New-Item -ItemType Directory -Path (Join-Path $payload 'shader-replace') -Force | Out-Null
-        foreach ($shader in $shaderFiles) {
-            Copy-Item -LiteralPath $shader.FullName -Destination (Join-Path $payload 'shader-replace')
-        }
+    foreach ($shader in $shaderFiles) {
+        Copy-Item -LiteralPath $shader.FullName -Destination (Join-Path $payload 'shader-replace')
     }
 
     Add-Type -AssemblyName System.IO.Compression
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $zip = Join-Path $stage $zipName
-    $entryNames = @($gameExes.Keys) + @('vdl-fsr-launcher.exe') + @($copies.Keys) +
+    $entryNames = @($gameExes.Keys) + @('vodka-launcher.exe') + @($copies.Keys) +
         @($shaderFiles | ForEach-Object { "shader-replace/$($_.Name)" })
     $archive = [IO.Compression.ZipFile]::Open($zip, [IO.Compression.ZipArchiveMode]::Create)
     try {
@@ -380,7 +345,7 @@ try {
         foreach ($entry in $archive.Entries) { $entries[$entry.FullName] = $entry }
         $missing = @($entryNames | Where-Object { -not $entries.ContainsKey($_) })
         if ($missing) { throw "The zip is missing: $($missing -join ', ')." }
-        foreach ($name in @(@($gameExes.Keys) + 'vdl-fsr-launcher.exe')) {
+        foreach ($name in @(@($gameExes.Keys) + 'vodka-launcher.exe')) {
             $memory = New-Object IO.MemoryStream
             $stream = $entries[$name].Open()
             try { $stream.CopyTo($memory) } finally { $stream.Dispose() }

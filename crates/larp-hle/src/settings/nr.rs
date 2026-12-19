@@ -15,8 +15,20 @@ use std::time::Duration;
 /// toggle is safe to drive for this run.
 static LIVE_READY: AtomicBool = AtomicBool::new(false);
 
+/// True after Mochizuki reported a fatal error and stopped for this session.
+/// It refuses every later call until the game restarts.
+static STOPPED: AtomicBool = AtomicBool::new(false);
+
 pub(crate) fn mark_live_ready(ready: bool) {
     LIVE_READY.store(ready, Ordering::Relaxed);
+}
+
+pub(crate) fn mark_stopped() {
+    STOPPED.store(true, Ordering::Relaxed);
+}
+
+pub(crate) fn stopped() -> bool {
+    STOPPED.load(Ordering::Relaxed)
 }
 
 /// Must match `[DlssNr] ToggleKey = 0x7A` in `OptiScaler.ini`.
@@ -301,7 +313,7 @@ pub(crate) fn save(key: &str, value: &str) -> (bool, bool) {
     if !saved {
         return (false, false);
     }
-    let live = apply_live(key, value);
+    let live = !stopped() && apply_live(key, value);
     tracing::info!(key, value, live, "nr: saved DlssNr key");
     (saved, live)
 }
@@ -368,7 +380,7 @@ pub(crate) fn set_enabled(want: bool) -> ToggleResult {
         return ToggleResult::Unchanged;
     }
 
-    let live = LIVE_READY.load(Ordering::Relaxed);
+    let live = LIVE_READY.load(Ordering::Relaxed) && !stopped();
     if live {
         send_toggle_key();
         std::thread::sleep(Duration::from_millis(140));

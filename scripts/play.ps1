@@ -30,9 +30,8 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $here = $PSScriptRoot
-$exe = Join-Path $here 'vdl-fsr.exe'
-if (-not (Test-Path -LiteralPath $exe)) { $exe = Join-Path $here 'vodka.exe' }
-if (-not (Test-Path -LiteralPath $exe)) { throw "vdl-fsr.exe is not beside this script ($here)." }
+$exe = Join-Path $here 'vodka.exe'
+if (-not (Test-Path -LiteralPath $exe)) { throw "vodka.exe is not beside this script ($here)." }
 
 $note = Join-Path $here 'play.txt'
 if (-not $Game -and (Test-Path -LiteralPath $note)) { $Game = (Get-Content -LiteralPath $note -TotalCount 1).Trim() }

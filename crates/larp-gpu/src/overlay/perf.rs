@@ -778,7 +778,7 @@ mod sampler {
                 };
                 return PerfCard {
                     full: false,
-                    version: "0.4.0".into(),
+                    version: "0.5.0p2".into(),
                     fps,
                     generated,
                     frame_ms,
@@ -962,7 +962,7 @@ mod sampler {
             }
             PerfCard {
                 full: true,
-                version: "0.4.0".into(),
+                version: "0.5.0p2".into(),
                 fps,
                 generated,
                 frame_ms,
