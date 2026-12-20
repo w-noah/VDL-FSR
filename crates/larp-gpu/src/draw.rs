@@ -3640,11 +3640,6 @@ impl State {
         if !self.bind(list, p, false) {
             return false;
         }
-        if crate::rt::hold_was_dropped() {
-            // 光追 hold：这一步走的回退绑定，真实 draw 跳过（与整条丢弃一致）。
-            crate::rt::hold_reset();
-            return false;
-        }
         if !self.input_buffers(list, p.slots, indexed) {
             return false;
         }
@@ -3815,7 +3810,6 @@ impl State {
     /// could not be given a view.
     pub(crate) fn bind(&mut self, list: &HostList, p: &HostPipeline, compute: bool) -> bool {
         let _zone = larp_tracy::zone_fine!("draw: bind (pipeline, roots, tables)");
-        crate::rt::hold_reset();
         // The pass that gave a depth plane what shaders wrote to its twin
         // (`HostList::twin_out`) left the list with state of its own.
         if list.pass_state_left() {
@@ -4177,13 +4171,6 @@ impl State {
                 crate::nullviews::clear();
                 if !self.root_uav(list, address, param, compute, writes) {
                     return false;
-                }
-                if crate::rt::hold_was_dropped()
-                    && let Some(a) = address
-                    && let Some(s) = self.memo.find_ref(a, 1, Asker::RootSrv)
-                {
-                    // 光追 hold 回退：记录这个输出，dispatch 被跳过后由 `hold_fill` 写成回退值。
-                    crate::rt::hold_record(s.gpu(a), s.left(a), &s.buffer, &stage.shader.hash);
                 }
                 #[cfg(feature = "diagnostics")]
                 crate::nullviews::root_made(stage.shader.stage, &stage.shader.hash);
@@ -4854,12 +4841,6 @@ impl State {
         }
         if !self.bind(list, p, true) {
             DROPPED.fetch_add(1, Ordering::Relaxed);
-            return;
-        }
-        if crate::rt::hold_take_fill(list) {
-            // 光追 hold 回退：真实 dispatch 不执行（避开进世界首帧的追踪挂起），输出已填充回退值。
-            DROPPED.fetch_add(1, Ordering::Relaxed);
-            self.host_compute_lost();
             return;
         }
         self.observe_rr_dispatch(p);
@@ -7939,12 +7920,6 @@ impl State {
         };
         if !ran {
             why("prepare failed");
-            return false;
-        }
-        if crate::rt::hold_was_dropped() {
-            // 光追 hold 回退：间接执行同样跳过真实执行，输出已按回退值填充。
-            let _ = crate::rt::hold_take_fill(list);
-            self.host_compute_lost();
             return false;
         }
         if exec_kind == DISPATCH {
