@@ -61,12 +61,13 @@ jobs:
           Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $zip
           $out = Join-Path $env:RUNNER_TEMP 'upstream'
           Expand-Archive -LiteralPath $zip -DestinationPath $out -Force
-          $root = Get-ChildItem -LiteralPath $out -Directory | Select-Object -First 1
-          if (-not $root) { throw '上游包里没有顶层文件夹' }
-          $shaders = Join-Path $root.FullName 'shader-replace'
-          $pipelines = Join-Path $root.FullName 'pipelines-list'
-          if (-not (Test-Path -LiteralPath $shaders)) { throw '上游包里没有 shader-replace' }
-          if (-not (Test-Path -LiteralPath $pipelines)) { throw '上游包里没有 pipelines-list' }
+          # 上游 p4 起包内多套了一层同名文件夹，按名字递归找，别依赖固定层级。
+          $shaders = (Get-ChildItem -LiteralPath $out -Directory -Recurse | Where-Object { $_.Name -eq 'shader-replace' } | Select-Object -First 1)
+          $pipelines = (Get-ChildItem -LiteralPath $out -Directory -Recurse | Where-Object { $_.Name -eq 'pipelines-list' } | Select-Object -First 1)
+          if (-not $shaders) { throw '上游包里没有 shader-replace' }
+          if (-not $pipelines) { throw '上游包里没有 pipelines-list' }
+          $shaders = $shaders.FullName
+          $pipelines = $pipelines.FullName
           "SHADER_PACK=$shaders" >> $env:GITHUB_ENV
           "PIPELINES_LIST=$pipelines" >> $env:GITHUB_ENV
           "shader 文件数: $((Get-ChildItem -LiteralPath $shaders -File).Count)"
