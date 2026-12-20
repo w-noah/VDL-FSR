@@ -7,7 +7,7 @@
 use std::collections::VecDeque;
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU8, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 
@@ -214,9 +214,8 @@ pub fn status() -> String {
 /// Fixed-point scale for integrated controller stick units (`sx * dt`, 1e-6 precision).
 const STICK_SCALE: f64 = 1_000_000.0;
 
-/// Monotonic cumulative shaped right-stick integral (`sx * dt`, `sy * dt` * `STICK_SCALE`).
-static LIVE_STICK_X: AtomicI64 = AtomicI64::new(0);
-static LIVE_STICK_Y: AtomicI64 = AtomicI64::new(0);
+/// The longest interval over which one poll can stand for the held stick.
+const STICK_FRESH_NS: u64 = 50_000_000;
 
 static EPOCH: OnceLock<Instant> = OnceLock::new();
 
@@ -231,6 +230,8 @@ fn now_ns() -> u64 {
 pub(crate) struct ConsumedInput {
     mouse_ts: u64,
     stick_ts: u64,
+    /// Changes when a poll seeds a new continuous run of stick reports.
+    stick_epoch: u64,
     scale: [f64; 2],
     generation: u64,
     first: bool,
@@ -315,12 +316,11 @@ pub fn record_stick(rx: f32, ry: f32) {
     if !active() || look_locked() {
         return;
     }
-    let ts = now_ns();
     let mut tracker = POSE.lock().unwrap_or_else(|e| e.into_inner());
-    let (sx, sy) = tracker.integrate_stick(ts, rx, ry);
-    tracker.consumed.stick_x = sx;
-    tracker.consumed.stick_y = sy;
-    tracker.consumed.stick_ts = ts;
+    if active() && !look_locked() {
+        let generation = GENERATION.load(Ordering::Acquire);
+        tracker.integrate_stick(now_ns(), generation, rx, ry);
+    }
 }
 
 /// Radial deadzone + gentle quadratic curve for analog stick input.
@@ -355,6 +355,9 @@ pub(crate) struct AxisCalibrator {
     count: usize,
     next: usize,
     trust: i32,
+    /// The weight the scale is used at (0 to 1): the trust's smoothstep, eased
+    /// so trust won and lost a frame at a time does not shake the prediction.
+    eased: f64,
     min_delta: f64,
     max_delta: f64,
     min_abs_per_unit: f64,
@@ -369,6 +372,7 @@ impl AxisCalibrator {
             count: 0,
             next: 0,
             trust: 0,
+            eased: 0.0,
             min_delta,
             max_delta,
             min_abs_per_unit,
@@ -405,13 +409,20 @@ impl AxisCalibrator {
 
     fn weighted_scale(&self) -> f64 {
         if !self.known { return 0.0; }
-        let weight = (self.trust as f64 / TRUST_ON as f64).clamp(0.0, 1.0);
-        self.per_unit * weight * weight * (3.0 - 2.0 * weight)
+        self.per_unit * self.eased
     }
 
     /// Updates calibration from one observed frame transition (`delta` input units
-    /// produced `angle` radians of camera rotation).
+    /// produced `angle` radians of camera rotation), then eases the weight
+    /// toward the trust's smoothstep: halfway down, 35% up per frame.
     pub(crate) fn measure(&mut self, delta: f64, angle: f64) {
+        self.judge(delta, angle);
+        let weight = (self.trust as f64 / TRUST_ON as f64).clamp(0.0, 1.0);
+        let weight = weight * weight * (3.0 - 2.0 * weight);
+        self.eased += (weight - self.eased) * if weight < self.eased { 0.5 } else { 0.35 };
+    }
+
+    fn judge(&mut self, delta: f64, angle: f64) {
         if delta.abs() < 1e-9 {
             // Camera turned on its own (cutscene, auto-center, vehicle, smoothing tail).
             if angle.abs() > 0.01 {
@@ -475,15 +486,29 @@ struct PoseTracker {
     latest: Option<(View, ConsumedInput)>,
     budget: f64,
     mouse_history: VecDeque<MouseSample>,
-    stick_last_ts_ns: u64,
+    stick_generation: u64,
     stick_rx: f32,
     stick_ry: f32,
     /// Online calibrators for raw mouse counts (yaw from dx, pitch from dy).
     mouse_yaw: AxisCalibrator,
     mouse_pitch: AxisCalibrator,
-    /// Online calibrators for integrated stick units (`sx*dt`, `sy*dt`).
-    stick_yaw: AxisCalibrator,
-    stick_pitch: AxisCalibrator,
+    /// The title's own camera turn rate (radians/s, right and up), smoothed
+    /// the more the slower it turns, and when it was last measured. The stick
+    /// is predicted from it: the title eases and accelerates its stick camera
+    /// in ways no fixed stick gain follows.
+    cam_rate: [f64; 2],
+    cam_rate_ns: u64,
+    /// Smoothed time between rendered frames (seconds, 0 before the first).
+    frame_s: f64,
+    /// Mean shaped stick deflection over the last frame (right and up).
+    stick_mean: [f64; 2],
+    /// Non-zero (`+1.0` or `-1.0`) when a stick reversal happened while camera
+    /// inertia was still carrying the old direction; suppresses that old camera
+    /// sign across consecutive frames until the camera reverses or stick stops.
+    suppressed_cam_sign: [f64; 2],
+    /// Smoothed time from a frame's consumed input to its warp (seconds, 0
+    /// before the first), which the prediction is normalized to.
+    span: f64,
     /// Previous real rendered camera & its consumed input snapshot.
     prev_view: Option<View>,
     prev_consumed: Option<ConsumedInput>,
@@ -499,13 +524,17 @@ impl PoseTracker {
             latest: None,
             budget: 0.7,
             mouse_history: VecDeque::with_capacity(512),
-            stick_last_ts_ns: 0,
+            stick_generation: 0,
             stick_rx: 0.0,
             stick_ry: 0.0,
             mouse_yaw: AxisCalibrator::new(6.0, 4000.0, 2e-5),
             mouse_pitch: AxisCalibrator::new(6.0, 4000.0, 2e-5),
-            stick_yaw: AxisCalibrator::new(0.004, 1.0, 0.25),
-            stick_pitch: AxisCalibrator::new(0.004, 1.0, 0.25),
+            cam_rate: [0.0; 2],
+            cam_rate_ns: 0,
+            frame_s: 0.0,
+            stick_mean: [0.0; 2],
+            suppressed_cam_sign: [0.0; 2],
+            span: 0.0,
             prev_view: None,
             prev_consumed: None,
         }
@@ -530,34 +559,113 @@ impl PoseTracker {
             .map_or((base.mouse_x, base.mouse_y), |s| (s.x, s.y))
     }
 
-    fn integrate_stick(&mut self, ts_ns: u64, rx: f32, ry: f32) -> (i64, i64) {
-        let prev_ts = self.stick_last_ts_ns;
-        self.stick_last_ts_ns = ts_ns;
-        let prev_rx = self.stick_rx;
-        let prev_ry = self.stick_ry;
+    /// The previous report holds until this poll. POSE owns the timestamp,
+    /// direction and both cumulative totals, so a snapshot sees them together.
+    fn integrate_stick(&mut self, ts_ns: u64, generation: u64, rx: f32, ry: f32) {
+        let prev_ts = self.consumed.stick_ts;
+        if ts_ns == 0 || ts_ns < prev_ts {
+            return;
+        }
+        let elapsed = ts_ns - prev_ts;
+        if prev_ts == 0 || generation != self.stick_generation || elapsed > STICK_FRESH_NS {
+            // Never charge the old direction across a pause or a look lock.
+            self.consumed.stick_epoch = self.consumed.stick_epoch.wrapping_add(1);
+        } else if elapsed != 0 {
+            let dt = elapsed as f64 * 1e-9;
+            let (sx, sy) = stick_curve(self.stick_rx, self.stick_ry);
+            self.consumed.stick_x += (sx * dt * STICK_SCALE).round() as i64;
+            self.consumed.stick_y += (sy * dt * STICK_SCALE).round() as i64;
+        }
+        self.consumed.stick_ts = ts_ns;
+        self.stick_generation = generation;
         self.stick_rx = rx;
         self.stick_ry = ry;
-        if prev_ts == 0 || ts_ns <= prev_ts {
-            return (
-                LIVE_STICK_X.load(Ordering::Acquire),
-                LIVE_STICK_Y.load(Ordering::Acquire),
-            );
+    }
+
+    /// Forgets everything learned from the camera's recent motion, so a camera
+    /// cut or reset never lets a stale rate lead the next frame.
+    fn reset_prediction(&mut self) {
+        self.orbit = Orbit::default();
+        self.correction = [0.0; 2];
+        self.cam_rate = [0.0; 2];
+        self.cam_rate_ns = 0;
+        self.frame_s = 0.0;
+        self.stick_mean = [0.0; 2];
+        self.suppressed_cam_sign = [0.0; 2];
+        self.span = 0.0;
+        self.mouse_history.clear();
+        for a in [&mut self.mouse_yaw, &mut self.mouse_pitch] {
+            a.reset();
         }
-        let dt = ((ts_ns - prev_ts) as f64 * 1e-9).min(0.05);
-        let (sx, sy) = stick_curve(prev_rx, prev_ry);
-        let dx = (sx * dt * STICK_SCALE).round() as i64;
-        let dy = (sy * dt * STICK_SCALE).round() as i64;
-        let nx = if dx != 0 {
-            LIVE_STICK_X.fetch_add(dx, Ordering::AcqRel) + dx
-        } else {
-            LIVE_STICK_X.load(Ordering::Acquire)
+    }
+
+    /// The mouse's turn rate (radians/s) from its last reports up to `cutoff`:
+    /// over as many as make 16 counts and at least 8 ms, back to 150 ms, so a
+    /// slow pan (a count every few milliseconds) reads as evenly as a fast one.
+    /// `None` once the reports have stopped.
+    fn mouse_rate(&self, cutoff: u64) -> Option<[f64; 2]> {
+        let mut iter = self.mouse_history.iter().rev().skip_while(|s| s.ts_ns > cutoff);
+        let last = iter.next()?;
+        let gap = cutoff.saturating_sub(last.ts_ns);
+        if gap >= 80_000_000 {
+            return None;
+        }
+        let mut first = last;
+        let mut reports = 0u64;
+        for s in iter {
+            let span = last.ts_ns.saturating_sub(s.ts_ns);
+            if span > 150_000_000 {
+                break;
+            }
+            first = s;
+            reports += 1;
+            let travel = ((last.x - s.x) as f64).hypot((last.y - s.y) as f64);
+            if travel >= 16.0 && span >= 8_000_000 {
+                break;
+            }
+        }
+        let span = last.ts_ns.saturating_sub(first.ts_ns);
+        if reports == 0 || span < 8_000_000 {
+            return None;
+        }
+        // Stopped: nothing for three report intervals (at least 12 ms).
+        if gap > (3 * span / reports).max(12_000_000) {
+            return None;
+        }
+        let counts = [(last.x - first.x) as f64, (last.y - first.y) as f64];
+        if counts == [0.0; 2] {
+            return None;
+        }
+        let seconds = span.max(cutoff.saturating_sub(first.ts_ns).saturating_sub(2_000_000)) as f64 * 1e-9;
+        Some([
+            self.mouse_yaw.weighted_scale() * counts[0] / seconds,
+            self.mouse_pitch.weighted_scale() * counts[1] / seconds,
+        ])
+    }
+
+    /// The stick's turn rate (radians/s): the title camera's own last measured
+    /// rate, scaled per axis by how the stick is held now against its mean over
+    /// that frame. An axis released, reversed or barely held predicts nothing;
+    /// one pushed further predicts up to 25% more. A stick report older than
+    /// 50 ms or a camera rate older than 150 ms predicts nothing.
+    fn stick_rate(&self, now: u64) -> [f64; 2] {
+        if self.consumed.stick_ts == 0
+            || now.saturating_sub(self.consumed.stick_ts) >= STICK_FRESH_NS
+            || self.cam_rate_ns == 0
+            || now.saturating_sub(self.cam_rate_ns) >= 150_000_000
+        {
+            return [0.0; 2];
+        }
+        let (sx, sy) = stick_curve(self.stick_rx, self.stick_ry);
+        let held = |now: f64, mean: f64| {
+            if mean.abs() < 0.02 || now * mean <= 0.0 { 0.0 } else { (now / mean).min(1.25) }
         };
-        let ny = if dy != 0 {
-            LIVE_STICK_Y.fetch_add(dy, Ordering::AcqRel) + dy
-        } else {
-            LIVE_STICK_Y.load(Ordering::Acquire)
-        };
-        (nx, ny)
+        let rate = [
+            self.cam_rate[0] * held(sx, self.stick_mean[0]),
+            self.cam_rate[1] * held(sy, self.stick_mean[1]),
+        ];
+        let part = slow_fade(rate[0].hypot(rate[1]));
+        rate.map(|r| r * part)
     }
 
     fn predict(&mut self, view: &View, c: ConsumedInput, now: u64, delay: u64, reset: bool) -> Prediction {
@@ -571,11 +679,7 @@ impl PoseTracker {
             || yaw.hypot(pitch) > 0.61 || jump > 6.0 || (v.fov - view.fov).abs() > 0.12
             || dot3(axis(&v, 1), axis(view, 1)) < 0.9
         {
-            self.orbit = Orbit::default();
-            self.correction = [0.0; 2];
-            for a in [&mut self.mouse_yaw, &mut self.mouse_pitch, &mut self.stick_yaw, &mut self.stick_pitch] {
-                a.reset();
-            }
+            self.reset_prediction();
             return Prediction::default();
         }
         let mouse = [(c.mouse_x - p.mouse_x) as f64, (c.mouse_y - p.mouse_y) as f64];
@@ -586,10 +690,76 @@ impl PoseTracker {
             self.mouse_yaw.observe_mouse(mouse[0], yaw, c.scale[0], p.scale[0]);
             self.mouse_pitch.observe_mouse(mouse[1], pitch, c.scale[1], p.scale[1]);
         }
-        if mouse == [0.0; 2] {
-            self.stick_yaw.measure(stick[0], yaw);
-            self.stick_pitch.measure(stick[1], pitch);
+        // The title camera's own turn rate. A slow pan is smoothed over about a
+        // quarter second and a fast turn over about a frame: a rate's
+        // unevenness is all there is to see on a slow pan, while a fast
+        // turn's start and stop must be followed.
+        let seconds = dt as f64 * 1e-9;
+        self.frame_s = if self.frame_s == 0.0 { seconds } else { self.frame_s + (seconds - self.frame_s) * 0.1 };
+        let frame_s = self.frame_s.max(1e-4);
+        let seen = [yaw / frame_s, pitch / frame_s];
+        let fresh = self.cam_rate_ns != 0 && now.saturating_sub(self.cam_rate_ns) < 150_000_000;
+        let speed = seen[0].hypot(seen[1]).max(self.cam_rate[0].hypot(self.cam_rate[1])).to_degrees();
+        let quick = ((speed - 4.0) / 36.0).clamp(0.0, 1.0);
+        let follow = if fresh { 1.0 - (-seconds / (0.27 - 0.233 * quick)).exp() } else { 1.0 };
+        let prev_stick_mean = self.stick_mean;
+        // A frame can span two polls one time and three the next. Only the
+        // mean uses report time. Camera motion still uses the frame interval.
+        let continuous = c.stick_epoch == p.stick_epoch && p.stick_ts != 0;
+        let sampled = continuous && c.stick_ts > p.stick_ts;
+        let unchanged = continuous && c.stick_ts == p.stick_ts && stick == [0.0; 2]
+            && now.saturating_sub(c.stick_ts) < STICK_FRESH_NS;
+        let new_stick_mean = if sampled {
+            let stick_s = (c.stick_ts - p.stick_ts) as f64 * 1e-9;
+            stick.map(|axis| axis / stick_s)
+        } else if unchanged {
+            // No new integral is not a release. Keep the last direction for
+            // reversal suppression, but do not extrapolate it again below.
+            prev_stick_mean
+        } else if p.stick_ts == 0 && c.stick_ts == 0 {
+            stick.map(|axis| axis / seconds)
+        } else {
+            // First poll, regressed clock, stale report or a broken span.
+            [0.0; 2]
+        };
+        for i in 0..2 {
+            let stick_reversed = prev_stick_mean[i] * new_stick_mean[i] < 0.0;
+            if self.suppressed_cam_sign[i] != 0.0 {
+                if new_stick_mean[i].abs() < 0.02 || stick_reversed {
+                    self.suppressed_cam_sign[i] = 0.0;
+                } else if seen[i] * self.suppressed_cam_sign[i] > 0.0 || (unchanged && seen[i] == 0.0) {
+                    // Camera inertia is still turning in the old pre-reversal
+                    // direction; keep velocity suppressed across consecutive frames.
+                    self.cam_rate[i] = 0.0;
+                    continue;
+                } else {
+                    self.suppressed_cam_sign[i] = 0.0;
+                    self.cam_rate[i] = seen[i];
+                    continue;
+                }
+            }
+            if self.cam_rate[i] * seen[i] < 0.0 {
+                // Camera reversed direction on this axis: snap immediately instead of
+                // letting the opposite-sign EMA lead in the old direction.
+                self.cam_rate[i] = seen[i];
+            } else if stick_reversed {
+                // Stick reversed while camera inertia still carries the old sign:
+                // suppress that old direction until the camera actually reverses.
+                let old_sign = if self.cam_rate[i] != 0.0 {
+                    self.cam_rate[i].signum()
+                } else if seen[i] != 0.0 {
+                    seen[i].signum()
+                } else {
+                    0.0
+                };
+                self.suppressed_cam_sign[i] = old_sign;
+                self.cam_rate[i] = 0.0;
+            } else {
+                self.cam_rate[i] += (seen[i] - self.cam_rate[i]) * follow;
+            }
         }
+        self.cam_rate_ns = now;
+        self.stick_mean = new_stick_mean;
         let input_turn = mouse != [0.0; 2] || stick != [0.0; 2];
         if !c.first && !c.vehicle {
             self.orbit.observe(&v, view, input_turn);
@@ -607,10 +777,12 @@ impl PoseTracker {
         let (lx, ly, _) = observed_camera_delta(view, &base);
         let (mx, my) = if delay == 0 { self.live_mouse } else { self.live_mouse_at(now.saturating_sub(delay), b) };
         let remaining = [(mx - b.mouse_x) as f64, (my - b.mouse_y) as f64];
+        // Unconsumed polls plus the held stick's extrapolation: whether the
+        // stick still drives the camera, not how far it turns it.
         let mut pad = [(self.consumed.stick_x - b.stick_x) as f64 / STICK_SCALE,
                        (self.consumed.stick_y - b.stick_y) as f64 / STICK_SCALE];
-        let elapsed = now.saturating_sub(self.stick_last_ts_ns);
-        if self.stick_last_ts_ns != 0 && elapsed < 50_000_000 {
+        let elapsed = now.saturating_sub(self.consumed.stick_ts);
+        if self.consumed.stick_ts != 0 && elapsed < STICK_FRESH_NS {
             let (sx, sy) = stick_curve(self.stick_rx, self.stick_ry);
             let seconds = elapsed.min(35_000_000) as f64 * 1e-9;
             pad[0] += sx * seconds;
@@ -618,20 +790,50 @@ impl PoseTracker {
         }
         let use_mouse = remaining != [0.0; 2] || (pad == [0.0; 2]
             && (mouse != [0.0; 2] || (stick == [0.0; 2] && b.mouse_ts >= b.stick_ts)));
-        let (axes, units, ts) = if use_mouse {
-            ([&self.mouse_yaw, &self.mouse_pitch], remaining, b.mouse_ts)
-        } else {
-            ([&self.stick_yaw, &self.stick_pitch], pad, b.stick_ts)
-        };
+        let ts = if use_mouse { b.mouse_ts } else { b.stick_ts };
+        // The warp runs a few milliseconds earlier or later after the frame's
+        // input from one frame to the next while frames are shown at an even
+        // pace: predict the turn of the smoothed, even time.
+        let consumed = if use_mouse { c.mouse_ts } else { c.stick_ts };
+        let span = now.saturating_sub(consumed) as f64 * 1e-9;
+        let mut even = 1.0;
+        if consumed > 0 && span > 0.002 && span < 0.1 {
+            self.span = if self.span == 0.0 { span } else { self.span + (span - self.span) * 0.08 };
+            even = (self.span / span).clamp(0.6, 1.6);
+        }
         let mut raw = [lx, ly];
         if ts > 0 && now.saturating_sub(ts) < 100_000_000 {
+            // The even time from the input this is predicted from (this frame's
+            // or a newer frame's) to the warp.
+            let whole = if self.span > 0.0 { self.span } else { span.min(0.1) };
+            let reach = if span > 0.0 {
+                whole * (now.saturating_sub(ts) as f64 * 1e-9 / span).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let turn = if use_mouse {
+                // Many counts are the turn itself. A few are one count more or
+                // less from frame to frame, a large part of a slow pan's step:
+                // there the turn is the mouse's rate over the even time.
+                let rate = self.mouse_rate(now.saturating_sub(delay)).unwrap_or([0.0; 2]);
+                let exact = ((remaining[0].hypot(remaining[1]) - 2.0) / 6.0).clamp(0.0, 1.0);
+                let scale = [self.mouse_yaw.weighted_scale(), self.mouse_pitch.weighted_scale()];
+                let turn: [f64; 2] = std::array::from_fn(|i| {
+                    exact * scale[i] * remaining[i] * even + (1.0 - exact) * rate[i] * reach
+                });
+                let part = if reach > 0.0 { slow_fade(turn[0].hypot(turn[1]) / reach) } else { 1.0 };
+                turn.map(|t| t * part)
+            } else if pad != [0.0; 2] && sampled && self.consumed.stick_epoch == c.stick_epoch {
+                self.stick_rate(now).map(|r| r * reach)
+            } else {
+                [0.0; 2]
+            };
             for i in 0..2 {
-                raw[i] += axes[i].weighted_scale() * units[i];
+                raw[i] += turn[i];
             }
         }
         // Reduce the spatial budget at longer native frame intervals. Smooth
         // changes to the correction, never the underlying rendered camera.
-        let seconds = dt as f64 * 1e-9;
         let response = if c.first { 0.006 } else if c.vehicle { 0.022 } else { 0.013 };
         let alpha = 1.0 - (-seconds / response).exp();
         let time_gain = (0.0167 / seconds).clamp(0.45, 1.0);
@@ -650,8 +852,10 @@ impl PoseTracker {
         if mag > limit {
             self.correction = self.correction.map(|x| x * limit / mag);
         }
-        let trusted = newer.is_some() || [&self.mouse_yaw, &self.mouse_pitch, &self.stick_yaw, &self.stick_pitch]
-            .iter().any(|a| a.weighted_scale() != 0.0);
+        // The stick needs no calibration. The mouse does, until its scale is
+        // known and held.
+        let trusted = newer.is_some() || !use_mouse
+            || [&self.mouse_yaw, &self.mouse_pitch].iter().any(|a| a.known && a.eased > 0.05);
         Prediction { turn: self.correction, radius: self.orbit.effective(), trusted,
             age_ms: if ts == 0 { 0.0 } else { (now.saturating_sub(ts) as f64 * 1e-6).min(100.0) },
             observed, error, raw, newer: newer.is_some() }
@@ -679,6 +883,14 @@ struct Prediction {
     error: [f64; 2],
     raw: [f64; 2],
     newer: bool,
+}
+
+/// The part of a predicted turn that is made, by its speed (radians/s): none
+/// under 1 deg/s, all of it from 4 deg/s, smoothstep between. A lead that small
+/// cannot be seen, and its unevenness can.
+fn slow_fade(speed: f64) -> f64 {
+    let t = ((speed.to_degrees() - 1.0) / 3.0).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
 }
 
 fn radial_clamp(turn: [f64; 2], limit: f64) -> [f64; 2] {
@@ -1741,5 +1953,214 @@ mod tests {
         assert!((soft_clamp(0.01, lim) - 0.01).abs() < 1e-9);
         assert!(soft_clamp(0.5, lim) < lim);
         assert!(soft_clamp(-0.5, lim) > -lim);
+    }
+
+    #[test]
+    fn slow_fade_suppresses_invisible_leads_and_keeps_visible_ones() {
+        let deg = |d: f64| d.to_radians();
+        assert_eq!(slow_fade(0.0), 0.0);
+        assert_eq!(slow_fade(deg(0.9)), 0.0);
+        assert_eq!(slow_fade(deg(1.0)), 0.0);
+        assert!((slow_fade(deg(2.5)) - 0.5).abs() < 1e-9);
+        assert_eq!(slow_fade(deg(4.0)), 1.0);
+        assert_eq!(slow_fade(deg(90.0)), 1.0);
+        assert_eq!(slow_fade(-deg(90.0)), 0.0, "callers pass a magnitude");
+        let mut last = 0.0;
+        for d in 0..=50 {
+            let f = slow_fade(deg(f64::from(d) * 0.1));
+            assert!(f >= last);
+            last = f;
+        }
+    }
+
+    #[test]
+    fn calibrator_weight_eases_up_and_down_without_jumps() {
+        let mut cal = AxisCalibrator::new(6.0, 4000.0, 2e-5);
+        let scale = 0.001;
+        let mut last = 0.0;
+        let mut steps = 0;
+        for _ in 0..40 {
+            cal.measure(20.0, 20.0 * scale);
+            let w = cal.weighted_scale() / scale;
+            assert!(w >= last - 1e-12 && w - last <= 0.35 + 1e-9, "{last} -> {w}");
+            if w > 0.0 && w < 0.95 {
+                steps += 1;
+            }
+            last = w;
+        }
+        assert!(cal.is_trusted() && last > 0.99 && steps >= 4, "{last} after {steps} steps");
+        let mut fell = false;
+        for _ in 0..24 {
+            cal.measure(20.0, -20.0 * scale);
+            let w = cal.weighted_scale() / scale;
+            assert!(w >= 0.5 * last - 1e-12, "{last} -> {w}");
+            fell |= w < last;
+            last = w;
+        }
+        assert!(fell && last < 0.01, "{last}");
+        cal.reset();
+        assert_eq!(cal.eased, 0.0);
+    }
+
+    const MS: u64 = 1_000_000;
+    const FRAME_NS: u64 = 33_000_000;
+    const POLLS: u64 = 8;
+    /// From a frame's input snapshot to its warp.
+    const WARP_NS: u64 = 8_000_000;
+
+    fn held_stick(rx: f32, ry: f32, seconds: f64) -> [i64; 2] {
+        let (sx, sy) = stick_curve(rx, ry);
+        [(sx * seconds * STICK_SCALE).round() as i64, (sy * seconds * STICK_SCALE).round() as i64]
+    }
+
+    /// A simulated title whose stick camera eases, as the stick predictor tests.
+    struct Pan {
+        t: PoseTracker,
+        view: View,
+        now: u64,
+        acc: [i64; 2],
+        frame_ns: u64,
+    }
+
+    impl Pan {
+        fn with_frame_ns(frame_ns: u64) -> Self {
+            let mut t = PoseTracker::new();
+            let view = test_view([0.0, 0.0, 1.5], 0.0, 0.0);
+            let now = 100 * MS;
+            let c = ConsumedInput { first: true, frame_ns: now, stick_ts: now, ..Default::default() };
+            t.predict(&view, c, now + WARP_NS, 0, false);
+            Self { t, view, now, acc: [0; 2], frame_ns }
+        }
+
+        fn frame_then(&mut self, rx: f32, rate: f64, live: f32) -> Prediction {
+            let step = self.frame_ns / POLLS;
+            for _ in 1..=POLLS {
+                let [dx, dy] = held_stick(rx, 0.0, step as f64 * 1e-9);
+                self.acc[0] += dx;
+                self.acc[1] += dy;
+            }
+            self.now += self.frame_ns;
+            self.view = build_target_view(&self.view, rate * self.frame_ns as f64 * 1e-9, 0.0);
+            let c = ConsumedInput {
+                first: true,
+                frame_ns: self.now,
+                stick_ts: self.now,
+                stick_x: self.acc[0],
+                stick_y: self.acc[1],
+                ..Default::default()
+            };
+            self.t.consumed = c;
+            self.t.stick_rx = live;
+            self.t.stick_ry = 0.0;
+            if live != rx {
+                self.t.consumed.stick_ts = self.now + WARP_NS / 2;
+            }
+            self.t.predict(&self.view, c, self.now + WARP_NS, 0, false)
+        }
+
+        fn frame(&mut self, rx: f32, rate: f64) -> Prediction {
+            self.frame_then(rx, rate, rx)
+        }
+    }
+
+    #[test]
+    fn steady_stick_pans_stay_trusted_and_lead_by_the_camera_rate() {
+        let deg = |d: f64| d.to_radians();
+        for (rx, rate) in [(0.3, deg(10.0)), (0.6, deg(30.0)), (1.0, deg(90.0))] {
+            let mut pan = Pan::with_frame_ns(FRAME_NS);
+            for n in 0..40 {
+                let pred = pan.frame(rx, rate);
+                assert!(pred.trusted, "frame {n} at {rate}");
+                if n >= 2 {
+                    assert!(pred.turn[0] > 0.0, "warp dropped out on frame {n} at {rate}");
+                }
+                if n >= 20 {
+                    let want = rate * WARP_NS as f64 * 1e-9;
+                    assert!((pred.raw[0] - want).abs() < 0.1 * want, "frame {n}: {} vs {want}", pred.raw[0]);
+                    assert_eq!(pred.raw[1], 0.0);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn releasing_or_reversing_the_stick_stops_the_lead_at_once() {
+        let deg = |d: f64| d.to_radians();
+        for live in [0.0, -0.8] {
+            let mut pan = Pan::with_frame_ns(FRAME_NS);
+            for _ in 0..20 {
+                pan.frame(0.8, deg(60.0));
+            }
+            let before = pan.frame(0.8, deg(60.0));
+            assert!(before.turn[0] > 0.0);
+            let after = pan.frame_then(0.8, deg(60.0), live);
+            assert_eq!(after.raw, [0.0; 2], "live {live}");
+            assert!(after.turn[0].abs() <= 0.12 * before.turn[0] + 1e-12, "live {live}: {:?}", after.turn);
+            assert!(after.trusted);
+        }
+    }
+
+    #[test]
+    fn full_frame_stick_reversal_never_warps_in_the_old_direction() {
+        let deg = |d: f64| d.to_radians();
+        let frame_60fps = 16_666_667;
+        let mut pan = Pan::with_frame_ns(frame_60fps);
+        for _ in 0..30 {
+            pan.frame(0.8, deg(60.0));
+        }
+        let reversed = pan.frame(-0.8, deg(-60.0));
+        assert!(reversed.raw[0] < 0.0, "expected leftward lead at 60 FPS, got {:?}", reversed.raw);
+        assert!(pan.t.cam_rate[0] < 0.0, "cam_rate stayed positive at 60 FPS: {}", pan.t.cam_rate[0]);
+
+        let mut pan = Pan::with_frame_ns(frame_60fps);
+        for _ in 0..30 {
+            pan.frame(0.8, deg(60.0));
+        }
+        let inertial_1 = pan.frame(-0.8, deg(20.0));
+        assert_eq!(inertial_1.raw, [0.0; 2], "inertial frame 1 leaked old direction: {:?}", inertial_1.raw);
+        let inertial_2 = pan.frame(-0.8, deg(10.0));
+        assert_eq!(inertial_2.raw, [0.0; 2], "inertial frame 2 leaked old direction: {:?}", inertial_2.raw);
+        let turned = pan.frame(-0.8, deg(-30.0));
+        assert!(turned.raw[0] < 0.0, "expected leftward lead once camera reversed, got {:?}", turned.raw);
+    }
+
+    #[test]
+    fn a_slow_mouse_pan_leads_by_its_rate_and_a_flick_by_its_counts() {
+        let mouse_pan = || {
+            let mut t = PoseTracker::new();
+            for _ in 0..40 {
+                t.mouse_yaw.measure(10.0, 0.01);
+            }
+            let v0 = test_view([0.0; 3], 0.0, 0.0);
+            for ts in 1..=25u64 {
+                t.push_mouse(ts * 4 * MS, ts as i64, 0);
+            }
+            let prev = ConsumedInput { first: true, frame_ns: 70 * MS, mouse_ts: 70 * MS, mouse_x: 17, ..Default::default() };
+            t.predict(&v0, prev, prev.frame_ns, 0, false);
+            let c = ConsumedInput { frame_ns: 100 * MS, mouse_ts: 100 * MS, mouse_x: 25, ..prev };
+            let view = build_target_view(&v0, 0.001 * 8.0, 0.0);
+            t.consumed = c;
+            (t, view, c)
+        };
+        // Slow: one count arrived since the snapshot. Its rate is the lead.
+        let (mut t, view, c) = mouse_pan();
+        t.push_mouse(104 * MS, 26, 0);
+        let slow = t.predict(&view, c, 106 * MS, 0, false);
+        let rate = t.mouse_yaw.weighted_scale() * 16.0 / 0.064;
+        assert!(slow.trusted);
+        assert!((slow.raw[0] - rate * 0.006).abs() < 1e-9, "{} vs {}", slow.raw[0], rate * 0.006);
+
+        // A flick: forty counts since the snapshot are the turn itself.
+        let (mut t, view, c) = mouse_pan();
+        t.push_mouse(104 * MS, 65, 0);
+        let flick = t.predict(&view, c, 106 * MS, 0, false);
+        let exact = t.mouse_yaw.weighted_scale() * 40.0;
+        assert!((flick.raw[0] - exact).abs() < 1e-9, "{} vs {exact}", flick.raw[0]);
+
+        // Stopped: no report for 20 ms, one count left. Nothing is predicted.
+        let (mut t, view, c) = mouse_pan();
+        t.push_mouse(101 * MS, 26, 0);
+        let stopped = t.predict(&view, c, 121 * MS, 0, false);
+        assert_eq!(stopped.raw, [0.0; 2]);
     }
 }

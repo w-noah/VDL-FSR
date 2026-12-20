@@ -83,11 +83,12 @@ export const launchFields: LaunchFieldMeta[] = [
   {
     key: 'console',
     label: 'Console Profile',
-    description: 'Series S uses less video memory. Series X shows more detail.',
+    description: 'Series S saves VRAM. Series X adds detail. PS5 Pro maxes visuals (12 GB+ VRAM).',
     control: 'segmented',
     choices: [
       ['series-s', 'Series S'],
       ['series-x', 'Series X'],
+      ['ps5-pro', 'PS5 Pro'],
     ],
   },
   {
@@ -156,6 +157,12 @@ export const launchFields: LaunchFieldMeta[] = [
     key: 'rx9000MemoryTuning',
     label: 'Memory tuning (RX 9000)',
     description: 'On by default for RX 9000 (RDNA 4): trims kept textures in steps with small ones kept last, and drops fine textures unseen for a second early (LARP_SMART_TRIM, LARP_VIEW_RESIDENCY).',
+    control: 'toggle',
+  },
+  {
+    key: 'rx7000MemoryTuning',
+    label: 'Memory tuning (RX 7000)',
+    description: 'Reuse test',
     control: 'toggle',
   },
   {
@@ -397,6 +404,7 @@ export const advancedEngineFields: string[] = [
   'keptMipsMb',
   'dstorageCacheGb',
   'rx9000MemoryTuning',
+  'rx7000MemoryTuning',
   'pipelineWorkers',
   'scaling_mode',
   'taa',
@@ -416,7 +424,7 @@ export const friendlyDescriptions: Record<string, string> = {
   upscaler: '',
   upscaler_mode: '',
   upscaler_sharpening: '',
-  frame_generation: 'Adds extra frames for smoother motion. 3× and 4× require XeSS; FSR is limited to 2×.',
+  frame_generation: 'Adds extra frames for smoother motion. 3×, 4× and 6× require XeSS (6× is experimental); FSR is limited to 2×.',
   frame_generator: 'RX 9000 series can pick FSR4 or XeSS. RX 7000 and older use XeSS only.',
   texture_detail: 'Lower this if you run out of video memory.',
   motion_blur: '',
@@ -473,6 +481,7 @@ export const segmentedTitleControls: Record<string, SegmentedOption[]> = {
     { value: '2x', label: '2×' },
     { value: '3x', label: '3×' },
     { value: '4x', label: '4×' },
+    { value: '6x', label: '6×' },
   ],
   frame_generator: [
     { value: 'fsr4', label: 'FSR 4' },

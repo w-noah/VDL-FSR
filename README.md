@@ -2,11 +2,11 @@
 
 **English** · [简体中文](README.zh-CN.md)
 
-[![Platform: Windows x64](https://img.shields.io/badge/platform-Windows%20x64-blue)](#requirements) [![GPU: AMD Radeon](https://img.shields.io/badge/GPU-AMD%20Radeon-red)](#requirements) [![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-green)](LICENSE) [![Release: v0.5.0p2-ds.1](https://img.shields.io/badge/release-v0.5.0p2--ds.1-orange)](../../releases)
+[![Platform: Windows x64](https://img.shields.io/badge/platform-Windows%20x64-blue)](#requirements) [![GPU: AMD Radeon](https://img.shields.io/badge/GPU-AMD%20Radeon-red)](#requirements) [![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-green)](LICENSE) [![Release: v0.5.0p4](https://img.shields.io/badge/release-v0.5.0-p4-orange)](../../releases)
 
-> **Highlights — built in:** **AMD Neural Rendering (NR · Mochizuki, experimental)** with a launcher switch, in-game **F10 → Neural Rendering** page and **F11** live toggle · **Intel XeSS 2× / 3× / 4× frame generation** with **XeFGPacing** and live **2× / 3× / 4× / Off** switching in F10.
+> **Highlights — built in:** **AMD Neural Rendering (NR · Mochizuki, experimental)** with a launcher switch, in-game **F10 → Neural Rendering** page and **F11** live toggle · **Intel XeSS 2× / 3× / 4× / 6× (experimental) frame generation** with **XeFGPacing** and live **2× / 3× / 4× / 6× / Off** switching in F10.
 
-AMD-focused compatibility layer and launcher for running the **Xbox Series version of the game** on Windows PC — with **FSR 4 upscaling**, **XeSS 2× / 3× / 4× frame generation**, a real-time **XeFGPacing** scheduler, experimental **AMD Neural Rendering (Mochizuki)** through AMD-NR / OptiScaler, in-game performance overlays and a frosted-glass (glassmorphism) launcher.
+AMD-focused compatibility layer and launcher for running the **Xbox Series version of the game** on Windows PC — with **FSR 4 upscaling**, **XeSS 2× / 3× / 4× / 6× (experimental) frame generation**, a real-time **XeFGPacing** scheduler, **built-in AMD Neural Rendering (NR · Mochizuki, experimental)**, in-game performance overlays and a frosted-glass (glassmorphism) launcher.
 
 > **Bring your own game copy.** This repository contains only source code, tools and documentation. It does **not** include game files, game assets, saves, caches, proprietary SDK binaries or anti-cheat bypasses. The project is independent of the game's developer/publisher and of AMD / Intel / NVIDIA.
 
@@ -14,7 +14,7 @@ AMD-focused compatibility layer and launcher for running the **Xbox Series versi
 
 ## DualSense support in this fork
 
-This build is upstream 0.5.0p2 plus a full **DualSense / PS5 pad parity stack**, ported on the same basis as the larp-amd and vodka-rdna ports:
+This build is upstream 0.5.0-p4 plus a full **DualSense / PS5 pad parity stack**, ported on the same basis as the larp-amd and vodka-rdna ports:
 
 - **Adaptive triggers**: every effect the title sends (feedback, weapon, vibration, slope, multi-zone) reaches the pad, with strength control (`LARP_DS_TRIGGER_STRENGTH`) and an R2 throttle notch for driving.
 - **Light bar** colour, and **PS5 haptics** (`LARP_DS_HAPTICS`) with the vehicle-engine curve.
@@ -25,12 +25,14 @@ This build is upstream 0.5.0p2 plus a full **DualSense / PS5 pad parity stack**,
 ## Why VDL-FSR
 
 - **AMD-only pipeline, simplified.** Upscaling is automatic: RX 9000 uses FSR 4 FP8; RX 7000 / 6000 use FSR 4 INT8 when the driver supports it, otherwise FSR 3.1.6.
-- **AMD Neural Rendering (Experimental).** Mochizuki neural rendering runs before FSR upscaling through the optional AMD-NR / OptiScaler runtime, with launcher switches, an F10 Neural Rendering page, F11 live toggle and F9 status. When off, no AMD-NR hooks are mounted.
-- **Intel XeSS 2× / 3× / 4× frame generation.** Officially XeSS frame generation tops out at 2×; VDL-FSR unlocks up to 4× (3 interpolated frames) for `libxess_fg.dll 1.3.1.78` in memory and adds a pacing engine so generated frames are scheduled evenly instead of bursting.
-- **Live F10 switching.** While XeSS frame generation is active, switch **2× / 3× / 4× / Off** in-game without restarting. Frame generation *technology* (FSR 4 vs XeSS) still requires a restart.
+- **Built-in AMD Neural Rendering (experimental).** Mochizuki neural rendering runs before FSR upscaling inside VDL-FSR (runtime dependencies install or repair from the launcher's Runtimes page), with launcher switches, an F10 Neural Rendering page, F11 live toggle and F9 status. When off, no AMD-NR hooks are mounted.
+- **Intel XeSS 2× / 3× / 4× / 6× frame generation (6× experimental).** Officially XeSS frame generation tops out at 2×; VDL-FSR unlocks up to 6× (up to 5 generated frames per real frame) for `libxess_fg.dll 1.3.1.78` in memory and adds a pacing engine so generated frames are scheduled evenly instead of bursting. 6× is experimental and significantly heavier on the GPU — use 4× or 2× if you see pacing issues or artifacts.
+- **Live F10 switching.** While XeSS frame generation is active, switch **2× / 3× / 4× / 6× / Off** in-game without restarting. Frame generation *technology* (FSR 4 vs XeSS) still requires a restart.
 - **Smart RX 7000 and older handling.** RX 9000 can choose FSR 4 or XeSS. RX 7000 and older are forced to XeSS, with FSR 4 frame generation greyed out and explained in the launcher.
 - **Shader compile process limit.** Cap concurrent pipeline compiler processes in **Settings → Advanced** (`Auto` / `8` / `12` / `16`) to avoid AMD `amdxc64` instability and keep shader preparation predictable.
 - **RX 9000 memory tuning.** On RX 9000 (RDNA 4), staged texture trimming and early release of unseen fine textures reduce long-session VRAM growth, alongside tighter growth accounting and idle buffer trimming.
+- **RX 7000 and older memory tuning.** An optional **Memory tuning (RX 7000)** row (on by default) applies the same staged texture trimming and early release of unseen fine textures to RX 7000 and older Radeon cards.
+- **Mouse, keyboard and vehicle polish.** Self-adapting mouse/right-stick prediction, logical mouse-button swap (`SM_SWAPBUTTON`), keyboard-edge menu focus, drill/train trigger context, per-slice mip completion masks and stock camera auto-centering after mouse idle.
 - **Real stability fixes.** GPU use-after-free on F10 frame-generation off, startup RT `ExecuteIndirect` crash, breakable-glass flicker, missing rain, night-light/glass stripes, and VRAM paging guards are all included.
 - **Modern overlays and launcher.** Frosted-glass (glassmorphism) UI styling, F9 performance cockpit, F10 console-style settings menu, GPU/CPU/VRAM telemetry, 13 launcher languages, and in-game English / Chinese overlays.
 
@@ -38,7 +40,7 @@ This build is upstream 0.5.0p2 plus a full **DualSense / PS5 pad parity stack**,
 
 ## Quick start
 
-1. Download **`VDL-FSR-0.5.0p2-ds.1-win64.zip`** from the [latest release](../../releases/latest) and extract it outside your game folder.
+1. Download **`VDL-FSR-0.5.0p4-ds.1-win64.zip`** from the [latest release](../../releases/latest) and extract it outside your game folder.
 2. Run **`vdl-fsr-launcher.exe`**.
 3. Select your game folder (the folder containing `MicrosoftGame.config`) and your VDL-FSR core if needed.
 4. Open **Runtimes** in the launcher and install or import the required runtimes:
@@ -55,11 +57,11 @@ Runtime DLLs are **not** bundled with the win64 archive. Install them online fro
 
 | GPU | Upscaling | Frame generation | Max rate |
 | --- | --- | --- | --- |
-| RX 9000 (RDNA 4) | FSR 4 FP8 | FSR 4 FG (default) or XeSS | FSR 4: 2× · XeSS: 4× |
-| RX 7000 / 6000 | FSR 4 INT8 if supported, else FSR 3.1.6 | XeSS only | 4× |
-| Older Radeon | FSR 3.1.6 where supported | XeSS only | 4× |
+| RX 9000 (RDNA 4) | FSR 4 FP8 | FSR 4 FG (default) or XeSS | FSR 4: 2× · XeSS: 6× (experimental; 2×/3×/4× available) |
+| RX 7000 / 6000 | FSR 4 INT8 if supported, else FSR 3.1.6 | XeSS only | 6× (experimental; 2×/3×/4× available) |
+| Older Radeon | FSR 3.1.6 where supported | XeSS only | 6× (experimental; 2×/3×/4× available) |
 
-> **XeSS 3× / 4× requirement:** `xess\libxess_fg.dll` version **1.3.1.78** (Intel XeSS SDK 3.0.2). Other builds fail the compatibility check and automatically fall back to 2×. XeSS must be selected at startup to create the XeSS swap chain; after startup you can switch between Off / 2× / 3× / 4× live in F10.
+> **XeSS 3× / 4× / 6× requirement:** `xess\libxess_fg.dll` version **1.3.1.78** (Intel XeSS SDK 3.0.2). Other builds fail the compatibility check and automatically fall back to 2×. XeSS must be selected at startup to create the XeSS swap chain; after startup you can switch between Off / 2× / 3× / 4× / 6× live in F10. 6× is experimental; 3× / 4× / 6× are only available with XeSS frame generation (FSR 4 stays at 2× max).
 
 ### Mode comparison
 
@@ -68,15 +70,16 @@ Runtime DLLs are **not** bundled with the win64 archive. Install them online fro
 | Native / Off | 1 | No | — | — |
 | XeSS 2× | 2 | No | Provider native 2× | Yes |
 | XeSS 3× | 3 | Yes | XeFGPacing | Yes |
-| XeSS 4× | 4 | Yes (up to 3 interpolated frames) | XeFGPacing | Yes |
+| XeSS 4× | 4 | Yes (up to 3 generated frames) | XeFGPacing | Yes |
+| XeSS 6× (experimental) | 6 | Yes (up to 5 generated frames) | XeFGPacing | Yes |
 | FSR 4 frame generation | 2 max | — | — | — |
 
 ### Why not FSR 3 frame generation
 
 - FSR 3 frame generation has known compatibility issues in this AMD pipeline (visual or stability problems), so it is not the recommended path.
-- RX 9000: prefer FSR 4 frame generation (up to 2×), or switch to XeSS for 2×/3×/4×.
-- RX 7000 and older: FSR 4 frame generation is unavailable and FSR 3 frame generation is avoided; use XeSS 2×/3×/4× instead.
-- FSR 4 frame generation itself tops out at 2×; multi-frame 3×/4× is provided by the XeSS path with XeFGPacing.
+- RX 9000: prefer FSR 4 frame generation (up to 2×), or switch to XeSS for 2×/3×/4×/6×.
+- RX 7000 and older: FSR 4 frame generation is unavailable and FSR 3 frame generation is avoided; use XeSS 2×/3×/4×/6× instead.
+- FSR 4 frame generation itself tops out at 2×; multi-frame 3×/4×/6× is provided by the XeSS path with XeFGPacing.
 - RX 9000 therefore prefers FSR 4 frame generation, while RX 7000 and older use XeSS frame generation because FSR 4 FG is unavailable.
 
 ### AMD upscaler + frame generator pairing
@@ -86,20 +89,20 @@ Upscaling and frame generation are selected independently — they do not need t
 | GPU | Upscaler | Frame generator | Max FG rate | Notes |
 | --- | --- | --- | --- | --- |
 | RX 9000 | FSR 4 FP8 | FSR 4 frame generation | 2× | Native FSR 4 pairing; quality and stability first |
-| RX 9000 | FSR 4 FP8 | XeSS | 4× | Use for 3×/4× while keeping FSR 4 upscaling |
-| RX 7000 / 6000 | FSR 4 INT8 when supported, else FSR 3.1.6 | XeSS | 4× | Avoid FSR 3 frame generation; FSR 4 upscaling works with XeSS FG |
-| Older Radeon | FSR 3.1.6 | XeSS | 4× | XeSS frame generation only |
+| RX 9000 | FSR 4 FP8 | XeSS | 6× (experimental) | Use for multi-frame 2×/3×/4×/6× while keeping FSR 4 upscaling |
+| RX 7000 / 6000 | FSR 4 INT8 when supported, else FSR 3.1.6 | XeSS | 6× (experimental) | Avoid FSR 3 frame generation; FSR 4 upscaling works with XeSS FG |
+| Older Radeon | FSR 3.1.6 | XeSS | 6× (experimental) | XeSS frame generation only |
 
-- **FSR 4 upscaling + XeSS frame generation** is a recommended AMD configuration, especially on RX 7000 / 6000 where it combines FSR 4 upscaling with up to 4× frame generation.
-- On RX 9000, FSR 4 frame generation is capped at 2×; select XeSS as the frame generator to unlock 3×/4×.
-- Changing the frame generation technology (FSR 4 ↔ XeSS) requires a restart; while XeSS is active, Off / 2× / 3× / 4× can be switched live in F10.
+- **FSR 4 upscaling + XeSS frame generation** is a recommended AMD configuration, especially on RX 7000 / 6000 where it combines FSR 4 upscaling with XeSS multi-frame generation (up to 6×, experimental).
+- On RX 9000, FSR 4 frame generation is capped at 2×; select XeSS as the frame generator to unlock 3×/4×/6×.
+- Changing the frame generation technology (FSR 4 ↔ XeSS) requires a restart; while XeSS is active, Off / 2× / 3× / 4× / 6× can be switched live in F10.
 - RX 7000 and older: FSR 4 frame generation is unavailable and FSR 3 frame generation has compatibility issues, so the launcher greys out FSR 4 FG with a yellow explanation and points to XeSS.
 
 ---
 
-## Neural Rendering (Experimental)
+## Built-in Neural Rendering (Experimental)
 
-AMD Neural Rendering (Mochizuki) is an **optional experimental** feature that runs before FSR upscaling through the AMD-NR / OptiScaler runtime. Back up your saves and configuration before testing.
+AMD Neural Rendering (NR · Mochizuki) is a **built-in, optional experimental** feature that runs before FSR upscaling, controlled entirely from VDL-FSR (its AMD-NR / Mochizuki runtime dependencies install from the launcher's Runtimes page). Back up your saves and configuration before testing.
 
 - **Launcher switches** — enable or disable NR in **Play → Graphics** and **Settings → Upscaling & Frame Generation**.
 - **F10 → Neural Rendering** — exposes NR model, render scale, passes, intensity, style, temporal stability and remaining Mochizuki controls, with live hot-apply while NR is running.
@@ -136,6 +139,8 @@ If automatic installation is unavailable, download `VDL-FSR-NR-deps.zip` from th
 | XeSS 3× | 39.0 | 117.1 | 3.0× | XeFGPacing |
 | XeSS 4× | 41.9 | 167.7 | 4.0× | XeFGPacing |
 
+**XeSS 6× note:** 6× is experimental; the table above covers the validated 2× / 3× / 4× path. There is no controlled 6× benchmark yet; enable it for testing and expect higher GPU load and frame-pacing pressure.
+
 ### In-game keys
 
 - **F9** — cycle performance overlay (Off → simple → full)
@@ -157,6 +162,7 @@ If automatic installation is unavailable, download `VDL-FSR-NR-deps.zip` from th
 
 - **Shader compile process limit** — `Auto` / `8` / `12` / `16`. Caps how many pipeline compiler processes run at once. `Auto` uses 8, or 12 on CPUs with 16+ threads and 32 GB+ RAM. `16` is faster but AMD's `amdxc64` may be unstable with too many concurrent workers. An explicit `LARP_PIPELINE_WORKERS` environment variable still takes priority.
 - **Memory tuning (RX 9000)** — on by default on RX 9000 (RDNA 4). Trims kept textures in steps with small ones kept last, releases fine textures unseen for about a second early (`LARP_SMART_TRIM`, `LARP_VIEW_RESIDENCY`), and works with idle list-buffer trimming and growth accounting fixes to reduce long-session VRAM growth.
+- **Memory tuning (RX 7000)** — on by default for RX 7000 and older Radeon cards (not applied to RX 9000, which has its own row). Same staged trimming and early release of unseen fine textures (`LARP_SMART_TRIM`, `LARP_VIEW_RESIDENCY`).
 
 ---
 
@@ -193,9 +199,9 @@ cargo build --release --manifest-path src-tauri/Cargo.toml
 
 Useful source files:
 
-- `crates/larp-gpu/src/xeunlock.rs` — validated in-memory multi-frame unlock for `libxess_fg.dll 1.3.1.78`
+- `crates/larp-gpu/src/xeunlock.rs` — validated in-memory multi-frame unlock up to 6× for `libxess_fg.dll 1.3.1.78`
 - `crates/larp-gpu/src/xepacing.rs` — XeFGPacing scheduler / wall-clock fallback
-- `crates/larp-gpu/src/xefg.rs` — XeSS frame generation and live 2× / 3× / 4× / off switching
+- `crates/larp-gpu/src/xefg.rs` — XeSS frame generation and live 2× / 3× / 4× / 6× / off switching
 - `crates/larp-gpu/src/cardmem.rs`, `host.rs`, `heaps.rs`, `perf_flags.rs` — RX 9000 VRAM tuning and texture trimming
 - `crates/larp-gpu/src/pipeline/make.rs` — AMD pipeline worker cap and `LARP_PIPELINE_WORKERS` handling
 - `crates/larp-hle/src/settings/nr.rs`, `notices.rs` — in-game Neural Rendering settings and notices
@@ -210,11 +216,11 @@ Useful source files:
 
 **Is this free?** Yes. Free to use, share and redistribute. It is never sold, and nobody is authorized to charge for it.
 
-**Why are 3× / 4× available on XeSS but not FSR 4?** FSR 4 frame generation in this pipeline is limited to 2×. The XeSS 3× / 4× path requires the exact `libxess_fg.dll 1.3.1.78` runtime; the launcher and in-game menu keep FSR 4 at 2× and disable 3×/4× when FSR 4 is selected.
+**Why are 3× / 4× / 6× available on XeSS but not FSR 4?** FSR 4 frame generation in this pipeline is limited to 2×. The XeSS 3× / 4× / 6× path requires the exact `libxess_fg.dll 1.3.1.78` runtime; the launcher and in-game menu keep FSR 4 at 2× and disable 3×/4×/6× when FSR 4 is selected. 6× is experimental and optional.
 
-**XeSS 3× / 4× logs 3× numbers but motion feels like 1×?** That was the burst problem addressed in 0.4.0 by XeFGPacing. Check `logs/launcher.log` for `XeFG pacing:` lines after launching a game with 3× or 4× enabled.
+**XeSS 3× / 4× / 6× logs the multiplier but motion feels like 1×?** That was the burst problem addressed in 0.4.0 by XeFGPacing. Check `logs/launcher.log` for `XeFG pacing:` lines after launching a game with 3× / 4× / 6× enabled.
 
-**Why does changing frame generation technique restart the game?** FSR 4 and XeSS create different swap-chain paths. Rate changes (2× / 3× / 4× / off) are live once XeSS is active; switching between FSR 4 and XeSS takes effect on next launch.
+**Why does changing frame generation technique restart the game?** FSR 4 and XeSS create different swap-chain paths. Rate changes (2× / 3× / 4× / 6× / off) are live once XeSS is active; switching between FSR 4 and XeSS takes effect on next launch.
 
 **Do I need Neural Rendering?** No. It is optional and experimental. With NR off in the launcher, the game launches with no AMD-NR hooks, no NR prompts, and F11 does nothing.
 

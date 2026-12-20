@@ -359,8 +359,8 @@ struct Change {
     /// Its buffers not yet landed and detiled.
     open: u32,
     issued: bool,
-    /// The new levels' pieces detiled from its buffers, (level, slice).
-    done: BTreeSet<(u32, u32)>,
+    /// One mask per slice, with a bit set for each detiled mip level.
+    done: PieceMasks,
     /// The name of its texture, if the handle's content has one.
     name: Option<Name>,
     /// Its texture was found in the store ([`Store::find`]): the change is
@@ -734,7 +734,7 @@ fn open_change(store: &mut Store, r: &mut Record, first: u32, new: (u32, u32)) {
         hosted,
         open: 0,
         issued: false,
-        done: BTreeSet::new(),
+        done: PieceMasks::new(),
         name,
         found,
         found_hashes,
@@ -815,6 +815,57 @@ fn free(m: &mut Mips, handle: u64) {
     slot.generation = slot.generation.wrapping_add(1).max(1);
     m.free.push_back(index);
     crate::texevents::handle_released(handle);
+}
+
+// Layouts have at most 16 mip levels. Keep a mask of completed title
+// levels per slice, with up to four slices inline. A volume uses slice 0.
+type PieceMasks = smallvec::SmallVec<[u16; 4]>;
+
+fn mark_pieces(done: &mut PieceMasks, pieces: impl IntoIterator<Item = (u32, u32)>) {
+    for (level, slice) in pieces {
+        let Some(bit) = 1u16.checked_shl(level) else {
+            continue;
+        };
+        let slice = slice as usize;
+        if slice >= done.len() {
+            done.resize(slice + 1, 0);
+        }
+        done[slice] |= bit;
+    }
+}
+
+// The title can request a range extending past the layout. In particular,
+// an exclusive end of 16 must include the top bit without wrapping to 0.
+fn level_mask((start, end): (u32, u32)) -> u16 {
+    let from = |level| u16::MAX.checked_shl(level).unwrap_or(0);
+    from(start) & !from(end)
+}
+
+fn missing_in_range(done: &[u16], levels: (u32, u32), slices: u32) -> usize {
+    let mask = level_mask(levels);
+    let expected = levels.1.saturating_sub(levels.0) as usize * slices as usize;
+    let present: usize = done
+        .iter()
+        .take(slices as usize)
+        .map(|bits| (bits & mask).count_ones() as usize)
+        .sum();
+    expected - present
+}
+
+fn record_pieces(c: &mut Change, new: (u32, u32), slices: u32, pieces: Vec<(u32, u32)>) {
+    // Only a slice belonging to this layout can grow the masks or
+    // satisfy the requested-level test at publication.
+    mark_pieces(&mut c.done, pieces.into_iter().filter(|&(_, slice)| slice < slices));
+    if new.1 > c.new.1 && missing_in_range(&c.done, new, slices) == 0 {
+        c.new = new;
+    }
+}
+
+fn missing_pieces(shape: &Shape, new: (u32, u32), done: &[u16]) -> usize {
+    let layout = shape.layout();
+    let volume = layout.desc.dimension == larp_formats::texture::Dimension::Tex3d;
+    let slices = if volume { 1 } else { layout.slices };
+    missing_in_range(done, (new.0, new.1.min(layout.desc.mips)), slices)
 }
 
 /// The in-place handle's level set becomes the levels from `first` on
@@ -1262,7 +1313,7 @@ pub fn landed(into: Destination, ok: bool) {
             r.cpu_image = cpu_image_of(r, &shape);
         }
         let Some(c) = r.changes.iter_mut().find(|c| c.id == id) else { return };
-        c.done.extend(d.done);
+        record_pieces(c, new, shape.layout().slices, d.done);
         c.hashes.extend(d.hashes.into_iter().map(|(piece, hash)| (piece, (hash, origin.0, origin.1))));
         c.open -= 1;
         advance(&mut m.store, handle, r);
@@ -1715,10 +1766,7 @@ fn complete(store: &mut Store, handle: u64, r: &mut Record, c: Change) {
     }
     let layout = shape.layout();
     let slices = if layout.desc.dimension == larp_formats::texture::Dimension::Tex3d { 1 } else { layout.slices };
-    let missing = (c.new.0..c.new.1.min(layout.desc.mips))
-        .flat_map(|level| (0..slices).map(move |slice| (level, slice)))
-        .filter(|p| !c.done.contains(p))
-        .count();
+    let missing = missing_pieces(&shape, c.new, &c.done);
     if missing > 0 {
         premise(PLACE, || {
             format!(
@@ -2365,6 +2413,11 @@ pub(crate) fn submission() {
 /// The most bytes and textures moved at one look.
 const COMPACT_MOST_BYTES: u64 = 32 << 20;
 const COMPACT_MOST_TEXTURES: usize = 48;
+/// Smaller preventive slices while the card is under its target, keeping
+/// per-frame copy and descriptor-remake bursts off the frame-time tail.
+/// (VODKA 0.8.1)
+const COMPACT_CALM_BYTES: u64 = 8 << 20;
+const COMPACT_CALM_TEXTURES: usize = 12;
 /// The most sparse heaps looked at, and what a heap holds at most to be one
 /// (thousandths of its size).
 const COMPACT_HEAPS: usize = 64;
@@ -2427,8 +2480,10 @@ fn check_compaction(frame: u64) {
         std::env::var("LARP_COMPACT_TEXTURES")
             .is_ok_and(|v| v.trim().eq_ignore_ascii_case("always"))
     });
-    let figures = crate::cardmem::figures().map(|f| (f.used, f.target()));
-    let Some(card_over) = compaction_pressure(figures, always) else { return };
+    let figures = crate::cardmem::figures();
+    let threshold = figures.map_or(0, crate::cardmem::compaction_threshold);
+    let Some(card_over) = compaction_pressure(figures.map(|f| (f, threshold)), always) else { return };
+    let calm = !card_over;
     let Some([_, pooled, all, taken_all]) = crate::texheap::block_usage() else { return };
     let taken = taken_all.saturating_sub(all.saturating_sub(pooled));
     if !crate::texheap::compaction_wanted(pooled, taken, crate::texheap::block(), card_over) {
@@ -2438,23 +2493,23 @@ fn check_compaction(frame: u64) {
     if !sparse.is_empty() && free != 0 {
         let Ok(mut guard) = MIPS.try_lock() else { return };
         let Some(m) = guard.as_mut() else { return };
-        if compact(m, &sparse) {
+        if compact(m, &sparse, calm) {
             return;
         }
     }
     RETRY_AFTER.store(frame.saturating_add(COMPACT_RETRY_FRAMES), Relaxed);
 }
 
-fn compaction_pressure(figures: Option<(u64, u64)>, always: bool) -> Option<bool> {
+fn compaction_pressure(figures: Option<(crate::cardmem::Figures, u64)>, always: bool) -> Option<bool> {
     match figures {
-        Some((used, target)) if always || used > target.saturating_sub(256 << 20) => Some(used > target),
+        Some((f, threshold)) if f.budget != 0 && (always || f.used > threshold) => Some(f.used > f.target()),
         _ if always => Some(false),
         _ => None,
     }
 }
 
 /// Whether this pass dropped a kept texture or queued a move.
-fn compact(m: &mut Mips, sparse: &[u64]) -> bool {
+fn compact(m: &mut Mips, sparse: &[u64], calm: bool) -> bool {
     let Some(host) = crate::host::host() else { return false };
     let rank = |heap: u64| sparse.iter().position(|&h| h == heap);
     // Kept textures there go first: nothing shows them.
@@ -2506,9 +2561,14 @@ fn compact(m: &mut Mips, sparse: &[u64]) -> bool {
         .map(|(_, g)| g)
         .collect();
     order.sort_by_key(|g| g.rank);
+    let (most_bytes, most_textures) = if calm {
+        (COMPACT_CALM_BYTES, COMPACT_CALM_TEXTURES)
+    } else {
+        (COMPACT_MOST_BYTES, COMPACT_MOST_TEXTURES)
+    };
     let (mut moved, mut bytes, mut refused) = (0usize, 0u64, 0u32);
     for g in order {
-        if moved >= COMPACT_MOST_TEXTURES || bytes >= COMPACT_MOST_BYTES || refused >= COMPACT_MOST_REFUSED {
+        if moved >= most_textures || bytes >= most_bytes || refused >= COMPACT_MOST_REFUSED {
             break;
         }
         let Some(old) = g.hosted.made() else { continue };
@@ -3712,16 +3772,23 @@ pub(crate) fn line(frames: f64) {
 #[cfg(test)]
 mod kept_limit_tests {
     use super::{compaction_pressure, kept_limit};
+    use crate::cardmem::Figures;
+
+    fn figures(budget: u64, used: u64) -> Figures {
+        Figures { budget, system: budget, used }
+    }
 
     #[test]
     fn heap_scans_require_pressure_or_an_explicit_override() {
-        let target = 7000 << 20;
+        let budget = 7000 << 20;
+        let target = figures(budget, 0).target();
+        let threshold = target - (256 << 20);
         assert_eq!(compaction_pressure(None, false), None);
         assert_eq!(compaction_pressure(None, true), Some(false));
-        assert_eq!(compaction_pressure(Some((target - (256 << 20), target)), false), None);
-        assert_eq!(compaction_pressure(Some((target - 1, target)), false), Some(false));
-        assert_eq!(compaction_pressure(Some((target + 1, target)), false), Some(true));
-        assert_eq!(compaction_pressure(Some((0, target)), true), Some(false));
+        assert_eq!(compaction_pressure(Some((figures(budget, threshold), threshold)), false), None);
+        assert_eq!(compaction_pressure(Some((figures(budget, target - 1), threshold)), false), Some(false));
+        assert_eq!(compaction_pressure(Some((figures(budget, target + 1), threshold)), false), Some(true));
+        assert_eq!(compaction_pressure(Some((figures(budget, 0), threshold)), true), Some(false));
     }
 
     #[test]

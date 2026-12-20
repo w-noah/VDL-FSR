@@ -126,6 +126,11 @@ impl Figures {
         self.budget.saturating_sub((self.budget / 32).max(MARGIN_LEAST))
     }
 
+    /// Respect a lower launch budget. A zero DXGI budget gives no usable limit.
+    pub(crate) fn over_budget(&self) -> bool {
+        self.budget != 0 && self.used > self.budget
+    }
+
     /// The free space the streamed textures' heaps are held at while the
     /// use is near the target (`crate::mips` `Store::trim`): what the
     /// textures of the next frames take with no heap made. A sixteenth of
@@ -193,6 +198,11 @@ fn refresh_look(l: &mut Look) {
 /// system reports no figures.
 pub(crate) fn figures() -> Option<Figures> {
     look().0
+}
+
+/// The card's figures when it reports a usable budget.
+pub(crate) fn pressure_figures(card: Option<Figures>) -> Option<Figures> {
+    card.filter(|f| f.budget != 0)
 }
 
 /// The texture detail the player asked for (`larp_game` `settings.rs`
@@ -386,8 +396,36 @@ impl Pressure {
 static PRESSURE_LEVEL: AtomicU64 = AtomicU64::new(0);
 /// The frame the pressure was last stepped in.
 static PRESSURE_FRAME: AtomicU64 = AtomicU64::new(u64::MAX);
-/// The pressure and the refusal count at its last step.
-static PRESSURE: Mutex<(Pressure, u64)> = Mutex::new((Pressure::NEW, 0));
+/// Observations since the last summary: a brief spike or budget cut can be
+/// gone by the next line, so each interval reports its own samples/overruns.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct BudgetWindow {
+    samples: u64,
+    over_target: u64,
+    at_budget: u64,
+    min_headroom_mb: Option<i64>,
+    refused: u64,
+}
+
+impl BudgetWindow {
+    const EMPTY: Self = Self { samples: 0, over_target: 0, at_budget: 0, min_headroom_mb: None, refused: 0 };
+
+    fn observe(&mut self, frame: u64, card: Option<Figures>, refused: u64) -> Option<(Figures, Self)> {
+        self.refused = self.refused.saturating_add(refused);
+        let f = card.filter(|f| f.budget != 0)?;
+        self.samples += 1;
+        self.over_target += u64::from(f.used > f.target());
+        self.at_budget += u64::from(f.used >= f.budget);
+        // Subtract before rounding to MiB so even a one-byte overrun stays negative.
+        let room = ((i128::from(f.budget) - i128::from(f.used)) >> 20) as i64;
+        self.min_headroom_mb = Some(self.min_headroom_mb.map_or(room, |min| min.min(room)));
+        (frame % SUMMARY_FRAMES == 0).then(|| (f, std::mem::replace(self, Self::EMPTY)))
+    }
+}
+
+/// The pressure, the refusal count at its last step and the current summary window.
+static PRESSURE: Mutex<(Pressure, u64, BudgetWindow)> =
+    Mutex::new((Pressure::NEW, 0, BudgetWindow::EMPTY));
 /// [`crate::residency::paging_stalls`] at the last step.
 static PAGING_SEEN: AtomicU64 = AtomicU64::new(0);
 /// A paging stall was seen: the next trim of idle card heaps
@@ -419,7 +457,7 @@ pub(crate) fn pressure_tick(frame: u64) {
     }
     let Some((refused_total, used, budget)) = crate::pager::pressure_sample() else { return };
     let Ok(mut g) = PRESSURE.try_lock() else { return };
-    let (p, seen) = &mut *g;
+    let (p, seen, window) = &mut *g;
     let refused = refused_total.saturating_sub(*seen);
     *seen = refused_total;
     // Paging waits since the last step (`crate::residency`): shed VRAM now,
@@ -436,8 +474,8 @@ pub(crate) fn pressure_tick(frame: u64) {
     let card_over = paging_stalled || card.is_some_and(|f| f.used > f.target());
     let card_over_budget = paging_stalled || card.is_some_and(|f| f.used > f.budget);
     let pool_milli = if budget == 0 { 0 } else { (u128::from(used) * 1000 / u128::from(budget)) as u64 };
-    if frame % SUMMARY_FRAMES == 0 {
-        summary(p.level, used, budget, refused);
+    if let Some((f, interval)) = window.observe(frame, card, refused) {
+        summary(p.level, used, budget, refused, f, interval);
     }
     if let Some(level) = p.step(Sample { refused, pool_milli, card_over, card_over_budget }) {
         PRESSURE_LEVEL.store(u64::from(level), Relaxed);
@@ -473,14 +511,38 @@ fn texture_heap_room() -> u64 {
 /// Frames between two [`summary`] lines (about half a minute at 30).
 const SUMMARY_FRAMES: u64 = 900;
 
+/// Process working set, commit, and system available physical/page file for
+/// diagnostics. `None` when the query fails.
+#[cfg(windows)]
+fn host_memory_mb() -> [Option<u64>; 4] {
+    use windows_sys::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
+    use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+
+    let mut process = PROCESS_MEMORY_COUNTERS {
+        cb: std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32,
+        ..Default::default()
+    };
+    let mut system = MEMORYSTATUSEX { dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
+    // SAFETY: our current process and two writable structures of the declared sizes.
+    let process_ok = unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut process, process.cb) } != 0;
+    // SAFETY: dwLength names the size of the provided output structure.
+    let system_ok = unsafe { GlobalMemoryStatusEx(&mut system) } != 0;
+    [
+        process_ok.then_some(process.WorkingSetSize as u64 >> 20),
+        process_ok.then_some(process.PagefileUsage as u64 >> 20),
+        system_ok.then_some(system.ullAvailPhys >> 20),
+        system_ok.then_some(system.ullAvailPageFile >> 20),
+    ]
+}
+
 /// The card's memory in one line, in every build: the use against the
 /// budget and target, the streamed textures' heaps and what they hold, the
 /// compaction (`crate::mips` `compact`), the pool and the pressure. The
 /// figures a run on a small card is judged by.
 /// (LarpCity PR #5691.)
-fn summary(level: u32, pool: u64, pool_budget: u64, refused: u64) {
+fn summary(level: u32, pool: u64, pool_budget: u64, refused: u64, f: Figures, interval: BudgetWindow) {
     let mb = |b: u64| b >> 20;
-    let Some(f) = figures() else { return };
     let (heaps, taken) = crate::texheap::blocks()
         .zip(crate::texheap::bytes())
         .map_or((0, 0), |([_, pooled, all], [_, taken])| (pooled, taken.saturating_sub(all.saturating_sub(pooled))));
@@ -493,6 +555,14 @@ fn summary(level: u32, pool: u64, pool_budget: u64, refused: u64) {
         .collect::<Vec<_>>()
         .join(", ");
     let free = mb(a.free[crate::hostmem::Place::Card as usize]);
+    let [placed_card_free_mb, placed_fixed_tiles_free_mb, placed_geometry_tiles_free_mb] =
+        crate::heaps::card_free_mb();
+    let (slab_live, slab_kept) = crate::ownedslab::stats();
+    let rt = crate::rt::memory();
+    #[cfg(windows)]
+    let [_, committed_mb, pc_ram_free_mb, pc_commit_free_mb] = host_memory_mb();
+    #[cfg(not(windows))]
+    let [_, committed_mb, pc_ram_free_mb, pc_commit_free_mb] = [None::<u64>; 4];
     // What only grows, said with the rest so a long run's lines show a
     // leak's size: the textures made for placed views, the idle host lists,
     // and the process's own memory.
@@ -505,11 +575,22 @@ fn summary(level: u32, pool: u64, pool_budget: u64, refused: u64) {
         pooled_allocators = crate::allocators::pooled(),
         loose_windows = crate::shadow::loose_windows(),
         ram_mb = mb(crate::host::private_resident()),
+        committed_mb,
+        pc_ram_free_mb,
+        pc_commit_free_mb,
         pools = %pools,
         free_in_layer_heaps_mb = free,
+        placed_card_free_mb,
+        placed_fixed_tiles_free_mb,
+        placed_geometry_tiles_free_mb,
         card_mb = mb(f.used),
         budget_mb = mb(f.budget),
         target_mb = mb(f.target()),
+        budget_samples = interval.samples,
+        over_target_samples = interval.over_target,
+        at_budget_samples = interval.at_budget,
+        min_headroom_mb = interval.min_headroom_mb,
+        window_refused = interval.refused,
         heaps_mb = mb(heaps),
         taken_mb = mb(taken),
         kept_mb = mb(crate::mips::kept_bytes()),
@@ -524,6 +605,19 @@ fn summary(level: u32, pool: u64, pool_budget: u64, refused: u64) {
         // (Each host pipeline's code lies in the card's memory in no pool:
         // what the driver holds grows with them.)
         pipelines = { let [made, loaded, ..] = crate::pipeline::host_counts(); made + loaded },
+        // Logical copies overlap their physical heaps. Never add these gauges.
+        copies_owned_mb = mb(crate::shadow::owned_copies()[1] + crate::shadow::uploaded_copies()[1]),
+        copies_mapped_win_mb = mb(crate::shadow::MAPPED[0].load(Relaxed)),
+        copies_slab_live_mb = mb(slab_live),
+        copies_slab_kept_mb = mb(slab_kept),
+        rt_slabs = mb(rt.slabs),
+        rt_leased = mb(rt.leased),
+        rt_slab_count = rt.slab_count,
+        rt_own_slabs = rt.own_slabs,
+        compact_unread = rt.compact_unread,
+        title_compacted = rt.title_compacted,
+        compacted_from_mb = mb(rt.compacted_from),
+        compacted_to_mb = mb(rt.compacted_to),
         "card memory summary"
     );
 }
@@ -601,6 +695,13 @@ fn placement_cap(budget: u64, upscaler: bool) -> u64 {
     if upscaler && budget < SHARE_UNDER { cap.saturating_sub(UPSCALER_ROOM) } else { cap }
 }
 
+/// Start checking for stranded texture memory once sampled use passes the
+/// placement cap, or sooner if the card is within 256 MiB of its target.
+/// (VODKA 0.8.1, adapted from Arkenoz's VODKA #1008.)
+pub(crate) fn compaction_threshold(f: Figures) -> u64 {
+    f.target().saturating_sub(256 << 20).min(placement_cap(f.budget, upscaler_on()))
+}
+
 /// Whether Ray Reconstruction or frame generation is on, so takes card
 /// memory of its own ([`placement_cap`]).
 fn upscaler_on() -> bool {
@@ -615,7 +716,7 @@ fn placement_room() -> u64 {
 
 /// Whether the host copies of the title's alias pool share memory as the
 /// title's resources share pages (`crate::poolheap`): on a card whose
-/// budget is under [`ALIAS_SHARE_UNDER`]. Sharing saves memory and nothing else,
+/// budget is under [`SHARE_UNDER`]. Sharing saves memory and nothing else,
 /// so a card with room keeps a host copy of its own for each resource.
 /// `LARP_ALIAS_SHARE=1` or `0` says it for the run, whatever the card.
 pub(crate) fn share_pool() -> bool {
@@ -630,7 +731,7 @@ pub(crate) fn share_pool() -> bool {
     static BY_BUDGET: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     ASKED.unwrap_or_else(|| match BY_BUDGET.get() {
         Some(&share) => share,
-        None => figures().is_some_and(|f| *BY_BUDGET.get_or_init(|| f.budget < ALIAS_SHARE_UNDER)),
+        None => figures().is_some_and(|f| *BY_BUDGET.get_or_init(|| f.budget < SHARE_UNDER)),
     })
 }
 
@@ -679,11 +780,10 @@ pub(crate) fn tight_budget() -> bool {
 /// size: a card of 10 GB has about 9.)
 const SHARE_UNDER: u64 = 10 << 30;
 
-/// The budget under which the alias pool's host copies share memory
-/// ([`share_pool`]): cards up to 16 GB. On an RX 9070 XT sharing held 650 MB
-/// less on the card and 760 MB less in RAM at the same frame rate (37.6 ->
-/// 38.4 fps, no fault), as measured by the jaxe fork (GPL-3.0-or-later).
-/// [`SHARE_UNDER`] still decides the tight-budget choices.
+/// The budget under which small host copies are packed into shared heaps
+/// ( [`pack_copies`] ): cards up to 16 GB. Keeping the copyheaps packing rule
+/// separate from [`SHARE_UNDER`] leaves the alias-pool sharing threshold at
+/// the VODKA 0.8.1 value while copy packing stays enabled on 16 GB cards.
 const ALIAS_SHARE_UNDER: u64 = 17 << 30;
 
 // What was given up and what went past the target, since the last line.

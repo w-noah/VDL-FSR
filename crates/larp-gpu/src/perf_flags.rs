@@ -100,6 +100,15 @@ pub(crate) fn trim_list_buffers() -> bool {
     env_bool(&ON, "LARP_TRIM_LIST_BUFFERS", "idle list buffers trimmed under card pressure")
 }
 
+/// Idle Bind scratch chunks and card constant slabs are let go once a second
+/// even without card pressure, keeping a small floor for reuse
+/// (`crate::host::trim_idle_bind_spares`; `LARP_BIND_SPARE_TRIM`, default on).
+#[inline]
+pub(crate) fn bind_spare_trim() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool(&ON, "LARP_BIND_SPARE_TRIM", "idle Bind spares trimmed once a second")
+}
+
 /// The streamed textures' heaps' growth check (`crate::cardmem::may_grow`)
 /// also counts the copies admitted since the last memory sample
 /// (`LARP_GROW_COUNTS_COPIES`, default on). Off: only the heaps' own growth.

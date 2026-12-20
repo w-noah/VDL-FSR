@@ -17,8 +17,12 @@ const AMBER: [u8; 3] = [0xe2, 0xa5, 0x2d];
 const BG: [u8; 3] = [0x0e, 0x0f, 0x11];
 const WHITE: [u8; 3] = [0xff, 0xff, 0xff];
 
-const PERF_SIMPLE_W: f32 = 372.0;
-const PERF_SIMPLE_H: f32 = 136.0;
+/// Nominal width used only to pick the condensed bar's scale.
+const PERF_BAR_W: f32 = 372.0;
+/// Height of the condensed, full-width F9 bar.
+const PERF_BAR_H: f32 = 28.0;
+/// Corner radius of the condensed F9 bar's frosted glass and border.
+const PERF_BAR_R: f32 = 6.0;
 const PERF_FULL_W: f32 = 448.0;
 
 /// The frosted card background: a dark translucent gradient, a thin light
@@ -38,7 +42,7 @@ pub(crate) fn perf_logical_size(card: &PerfCard) -> (u32, u32) {
     if card.full {
         (PERF_FULL_W as u32, full_layout(card).height.ceil() as u32)
     } else {
-        (PERF_SIMPLE_W as u32, PERF_SIMPLE_H as u32)
+        (PERF_BAR_W as u32, PERF_BAR_H as u32)
     }
 }
 
@@ -47,59 +51,113 @@ pub(crate) fn raster_perf(card: &PerfCard, look: Look) -> Picture {
     if card.full {
         perf_full(card, look)
     } else {
-        perf_simple(card, look)
+        perf_bar(card, look)
     }
 }
 
-fn perf_simple(card: &PerfCard, look: Look) -> Picture {
-    let mut c = Canvas::new(PERF_SIMPLE_W, PERF_SIMPLE_H, look.scale);
-    glass_card(&mut c, PERF_SIMPLE_W, PERF_SIMPLE_H, 4.0, true);
-    // Micro header: brand and mode at the left, version at the right.
-    let x = c.text(18.0, 8.0, "VDL-FSR", op(TEXT), 0) + 2.0;
-    c.text(x, 8.0, crate::ui_lang::t("· 性能监控", "· Performance"), rgba(MUTED, 0.95), 0);
-    c.text_right(PERF_SIMPLE_W - 14.0, 9.0, &card.version, op(DIM), 0, 190.0);
-    // Headline: the rate large, the generated rate in brackets, "FPS", and
-    // the frame time on the right with its caption below.
-    let fps = card.fps.as_deref().unwrap_or("-");
-    let fps_end = c.text(18.0, 29.0, fps, op(TEXT), 5);
-    let mut x = fps_end + 4.0;
-    if let Some(generated) = &card.generated {
-        let end = c.text(x, 43.0, generated, op(GREEN), 3);
-        x = end + 5.0;
-    }
-    c.text(x, 45.0, "FPS", rgba(MUTED, 0.95), 0);
-    let ms = card.frame_ms.as_deref().unwrap_or("-");
-    c.text_right(PERF_SIMPLE_W - 14.0, 30.0, ms, op(TEXT), 3, 210.0);
-    c.text_right(
-        PERF_SIMPLE_W - 14.0,
-        52.0,
-        crate::ui_lang::t("帧时间", "frame time"),
-        op(DIM),
-        2,
-        260.0,
-    );
-    c.rect(18.0, 75.0, PERF_SIMPLE_W - 14.0, 76.0, rgba(WHITE, 0.10));
-    // Bottom row: the 1% low.
+/// The condensed F9 bar: a slim frosted strip along the top edge, sized to
+/// its content so it sits compact and centred instead of spanning the
+/// screen. Neutral clear glass with rounded corners and one row of stats.
+fn perf_bar(card: &PerfCard, look: Look) -> Picture {
+    let h = PERF_BAR_H;
+    let tw = |s: &str, tier: usize| Canvas::text_width(s, tier);
+    let brand_mode = crate::ui_lang::t("· 性能监控", "· Performance");
+    let fps_text = card.fps.as_deref().unwrap_or("-");
+    let gen_text = card.generated.as_deref();
+    let ms_label = crate::ui_lang::t("帧时间", "frame time");
+    let ms_text = card.frame_ms.as_deref().unwrap_or("-");
     let low = card.lows.first();
-    let dot = low.map_or(DIM, |l| l.dot);
-    c.circle(22.0, 94.0, 2.1, op(dot));
-    let label = low.map_or_else(
+    let low_label = low.map_or_else(
         || crate::ui_lang::t("1% 低帧", "1% low").to_string(),
         |l| l.label.clone(),
     );
-    c.text(30.0, 85.0, &label, op(MUTED), 0);
-    let value = low.map_or("-", |l| l.value.as_str());
-    let colour = if value == "-" { DIM } else { TEXT };
-    c.text_right(PERF_SIMPLE_W - 14.0, 85.0, value, op(colour), 0, 150.0);
-    // Neural Rendering status.
+    let low_value = low.map_or("-", |l| l.value.as_str()).to_string();
+    let low_dot = low.map_or(DIM, |l| l.dot);
+    let low_colour = if low_value == "-" { DIM } else { TEXT };
+    let nr_label = crate::ui_lang::t("神经渲染", "Neural Rendering");
     let (nr_dot, nr_colour, nr_value) = if card.nr_running {
         (GREEN, GREEN, crate::ui_lang::t("已启动", "Started"))
     } else {
         (DIM, MUTED, crate::ui_lang::t("未启动", "Not started"))
     };
-    c.circle(22.0, 114.0, 2.1, op(nr_dot));
-    c.text(30.0, 105.0, crate::ui_lang::t("神经渲染", "Neural Rendering"), op(MUTED), 0);
-    c.text_right(PERF_SIMPLE_W - 14.0, 105.0, nr_value, op(nr_colour), 0, 150.0);
+    // Measure each cluster so the strip hugs its content.
+    let w_brand = tw("VDL-FSR", 0) + 2.0 + tw(brand_mode, 0);
+    let mut w_fps = tw("FPS", 2) + 6.0 + tw(fps_text, 3);
+    if let Some(g) = gen_text {
+        w_fps += 3.0 + tw(g, 2);
+    }
+    let w_ms = tw(ms_label, 0) + 8.0 + tw(ms_text, 0);
+    let w_low = 10.0 + tw(&low_label, 0) + 8.0 + tw(&low_value, 0);
+    let w_nr = 10.0 + tw(nr_label, 0) + 8.0 + tw(nr_value, 0);
+    let w_ver = tw(&card.version, 0);
+    const PAD: f32 = 14.0;
+    const GAP: f32 = 22.0;
+    let clusters = [w_fps, w_ms, w_low, w_nr, w_ver];
+    let w = PAD + w_brand + clusters.iter().map(|cw| GAP + cw).sum::<f32>() + PAD;
+    let mut c = Canvas::new(w, h, look.scale);
+    // Clear frosted glass: no colour tint, just a faint neutral veil over
+    // the blurred backdrop so the game still shows through. Rounded corners
+    // with a thin glass rim that follows the curve.
+    c.round_rect_vgrad(0.0, 0.0, w, h, PERF_BAR_R, rgba([250, 251, 253], 0.085), rgba([235, 238, 244], 0.055));
+    c.stroke_round_rect(0.5, 0.5, w - 0.5, h - 0.5, PERF_BAR_R, 1.0, rgba(WHITE, 0.16));
+    // Vertical centres of the tiers used on the row.
+    let y0 = ((h - 18.0) / 2.0).floor();
+    let y2 = ((h - 15.0) / 2.0).floor();
+    let y3 = ((h - 21.0) / 2.0).floor();
+    let sep = |c: &mut Canvas, x: f32| {
+        c.rect(x - 0.5, 8.0, x + 0.5, h - 8.0, rgba(WHITE, 0.20));
+    };
+    // Text carries a dark halo and drop shadow so it stays legible even when
+    // the blurred game behind the clear glass is bright (sky, snow, UI).
+    let label = |c: &mut Canvas, x: f32, y: f32, s: &str, colour: Rgba, tier: usize| -> f32 {
+        for (dx, dy, a) in [(-0.7, 0.0, 0.5), (0.7, 0.0, 0.5), (0.0, 0.7, 0.5), (0.0, 1.2, 0.6)] {
+            c.text(x + dx, y + dy, s, rgba([0, 0, 0], a), tier);
+        }
+        c.text(x, y, s, colour, tier)
+    };
+    const BAR_MUTED: [u8; 3] = [0xd2, 0xd6, 0xdc];
+    const BAR_DIM: [u8; 3] = [0xa5, 0xab, 0xb4];
+    // Brand at the left.
+    let x = PAD;
+    let bx = label(&mut c, x, y0, "VDL-FSR", op(TEXT), 0) + 2.0;
+    label(&mut c, bx, y0, brand_mode, op(BAR_MUTED), 0);
+    let mut x = x + w_brand;
+    // FPS: caption, rate, generated rate in green.
+    x += GAP;
+    sep(&mut c, x - GAP / 2.0);
+    let mut fx = label(&mut c, x, y2, "FPS", op(BAR_MUTED), 2) + 6.0;
+    fx = label(&mut c, fx, y3, fps_text, op(TEXT), 3) + 3.0;
+    if let Some(g) = gen_text {
+        label(&mut c, fx, y2, g, op(GREEN), 2);
+    }
+    x += w_fps;
+    // Frame time.
+    x += GAP;
+    sep(&mut c, x - GAP / 2.0);
+    let mx = label(&mut c, x, y0, ms_label, op(BAR_MUTED), 0) + 8.0;
+    label(&mut c, mx, y0, ms_text, op(TEXT), 0);
+    x += w_ms;
+    // 1% low with its dot.
+    x += GAP;
+    sep(&mut c, x - GAP / 2.0);
+    c.circle(x + 2.0, h / 2.0, 2.8, rgba([0, 0, 0], 0.5));
+    c.circle(x + 2.0, h / 2.0, 2.1, op(low_dot));
+    let low_text_colour = if low_value == "-" { BAR_DIM } else { low_colour };
+    let lx = label(&mut c, x + 10.0, y0, &low_label, op(BAR_MUTED), 0) + 8.0;
+    label(&mut c, lx, y0, &low_value, op(low_text_colour), 0);
+    x += w_low;
+    // Neural Rendering status.
+    x += GAP;
+    sep(&mut c, x - GAP / 2.0);
+    c.circle(x + 2.0, h / 2.0, 2.8, rgba([0, 0, 0], 0.5));
+    c.circle(x + 2.0, h / 2.0, 2.1, op(nr_dot));
+    let nx = label(&mut c, x + 10.0, y0, nr_label, op(BAR_MUTED), 0) + 8.0;
+    label(&mut c, nx, y0, nr_value, op(nr_colour), 0);
+    x += w_nr;
+    // Version at the right end.
+    x += GAP;
+    sep(&mut c, x - GAP / 2.0);
+    label(&mut c, x, y0, &card.version, op(BAR_DIM), 0);
     c.into_picture()
 }
 
@@ -518,7 +576,7 @@ pub(crate) fn raster_menu(view: &MenuView, look: Look) -> Picture {
     c.text(30.0, 29.0, ">", op(WHITE), 3);
     c.rect(38.0, 46.0, 50.0, 48.5, op(WHITE));
     c.text(66.0, 20.0, "VDL-FSR", op(TEXT), 3);
-    c.text(66.0, 44.0, "AMD UI · 0.5.0p2", op(DIM), 2);
+    c.text(66.0, 44.0, "AMD UI · 0.5.0p4", op(DIM), 2);
     // GAME badge and caption.
     let game = "GAME";
     let gw = Canvas::text_width(game, 2) + 12.0;

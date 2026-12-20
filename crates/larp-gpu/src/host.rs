@@ -697,7 +697,10 @@ fn sweep() {
     crate::pipeline::save_lists_soon();
     crate::drivercache::start();
     crate::shadow::let_go_idle();
+    crate::rt::trim_live_tables();
+    crate::pager::reclaim_kept();
     crate::heaps::trim_idle_card_spare();
+    trim_idle_bind_spares();
     let finished = finished();
     crate::shadow::trim_uploads(finished, now);
     crate::heapfeed::trim_uploads(finished, now);
@@ -1907,6 +1910,10 @@ fn create() -> windows::core::Result<Host> {
         // lane going on past their kills (`LARP_KILLS_GO_ON`).
         let wine = on_wine();
         larp_shader::emit::set_host_wine(wine);
+        if let Some(d) = adapter.as_ref().and_then(|a| a.GetDesc1().ok()) {
+            let name = String::from_utf16_lossy(&d.Description);
+            crate::vendor::init(d.VendorId, d.DeviceId, name.trim_end_matches('\0'), wine);
+        }
         if amd && let Some(d) = adapter.as_ref().and_then(|a| a.GetDesc1().ok()) {
             crate::pipeline::set_glass_safe_device(d.DeviceId);
         }
@@ -2684,7 +2691,7 @@ fn record_twin_copy(
     // plane since shaders last wrote the twin. In the title
     // nothing writes that plane but the twin's pass (its 192 draws against
     // it only test), so the twin lacks nothing. Counted.
-    if colour && twin.plane.is_some() {
+    if colour && twin.has_plane() {
         crate::resource::PLANES[1].fetch_add(1, Ordering::Relaxed);
     }
     let subresource = |texture: &ID3D12Resource, index: u32| D3D12_TEXTURE_COPY_LOCATION {
@@ -2777,7 +2784,7 @@ fn record_twin_copy(
 
 /// Whether new tile mappings go behind the copy queue's writes in flight
 /// ([`Host::tiles_send`]): on unless `LARP_TILES_AFTER_COPIES=0`.
-fn tiles_after_copies() -> bool {
+pub(crate) fn tiles_after_copies() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| std::env::var("LARP_TILES_AFTER_COPIES").map_or(true, |v| v.trim() != "0"))
 }
@@ -3057,6 +3064,41 @@ impl<T> Spare<T> {
         }
         retired
     }
+
+    /// Bytes kept that `which` picks.
+    fn bytes_of(&self, which: impl Fn(&T) -> bool) -> u64 {
+        self.kept.iter().filter(|(item, _, _)| which(item)).map(|(_, size, _)| *size).sum()
+    }
+
+    /// Lets go of card-resident things idle for `idle_ms` (oldest first),
+    /// never dropping card bytes under `floor` or freeing past `most` bytes
+    /// in one pass, and at most [`TRIM_BATCH`] things.
+    fn trim_idle_floor(
+        &mut self,
+        now: u64,
+        idle_ms: u64,
+        floor: u64,
+        most: u64,
+        on_card: impl Fn(&T) -> bool,
+    ) -> Vec<T> {
+        let mut retired = Vec::new();
+        let mut card = self.bytes_of(&on_card);
+        let mut freed = 0u64;
+        let mut i = 0;
+        while i < self.kept.len() && retired.len() < TRIM_BATCH && freed < most {
+            let (_, size, since) = &self.kept[i];
+            if now.saturating_sub(*since) >= idle_ms && on_card(&self.kept[i].0) && card.saturating_sub(*size) >= floor {
+                let (item, size, _) = self.kept.remove(i);
+                self.bytes -= size;
+                card -= size;
+                freed += size;
+                retired.push(item);
+            } else {
+                i += 1;
+            }
+        }
+        retired
+    }
 }
 
 const TRIM_BATCH: usize = 16;
@@ -3068,6 +3110,106 @@ const CARD_CONSTANT_FIRST: u64 = 256 << 10;
 const CARD_CONSTANT_LIMIT: u64 = 1 << 20;
 const CARD_CONSTANT_SPARE_MOST: u64 = 32 << 20;
 static CARD_CONSTANT_SPARE: Mutex<Spare<ID3D12Resource>> = Mutex::new(Spare::new());
+
+/// Bytes of idle Bind spares released since the last line.
+static BIND_TRIMMED_BYTES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BindTrimPressure {
+    Calm,
+    Target,
+    OverBudget,
+}
+
+/// Once a second, also while the card is calm: lets go of stale Bind spares
+/// (VODKA 0.8.1's `trim_idle_bind_spares`). Calm keeps at least 16 MiB of
+/// card scratch chunks and leaves card constants alone; under pressure the
+/// floor drops to 8 MiB and card constant slabs (kept below 8 MiB) go too.
+/// A worker thread releases the COM objects off the submission thread.
+pub(crate) fn trim_idle_bind_spares() {
+    if !crate::perf_flags::bind_spare_trim() {
+        return;
+    }
+    static PRESSURE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    let figures = crate::cardmem::figures();
+    let over = figures.is_some_and(|f| f.budget != 0 && f.used > f.target());
+    // Only a second consecutive over-target sample counts as pressure, so a
+    // transient spike does not bring out the heavier trim.
+    let level = if !PRESSURE.swap(over, Ordering::Relaxed) || !over {
+        BindTrimPressure::Calm
+    } else if figures.is_some_and(|f| f.over_budget()) {
+        BindTrimPressure::OverBudget
+    } else {
+        BindTrimPressure::Target
+    };
+    static WORKER: OnceLock<Option<std::sync::mpsc::SyncSender<BindTrimPressure>>> = OnceLock::new();
+    if let Some(tx) = WORKER.get_or_init(bind_trim_worker) {
+        let _ = tx.try_send(level);
+    }
+}
+
+fn bind_trim_worker() -> Option<std::sync::mpsc::SyncSender<BindTrimPressure>> {
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    std::thread::Builder::new()
+        .name("larp-bind-trim".into())
+        .spawn(move || {
+            while let Ok(level) = rx.recv() {
+                trim_bind_spares(level);
+            }
+        })
+        .inspect_err(|e| tracing::warn!(error = %e, "could not start Bind trim worker"))
+        .ok()?;
+    Some(tx)
+}
+
+fn trim_bind_spares(level: BindTrimPressure) {
+    let now = now_ms();
+    let calm = level == BindTrimPressure::Calm;
+    let idle_ms = if calm { 2_000 } else { 1_000 };
+    let scratch_floor = if level == BindTrimPressure::OverBudget { 8 << 20 } else { 16 << 20 };
+    let (chunks, scratch_kept, mut trimmed) = {
+        let mut spare = SPARE.lock().unwrap_or_else(|e| e.into_inner());
+        let before = spare.bytes;
+        let chunks = spare.trim_idle_floor(now, idle_ms, scratch_floor, 4 * SCRATCH_CHUNK, |chunk| chunk.card);
+        let bytes = before - spare.bytes;
+        if !chunks.is_empty() {
+            for i in [1, 3] {
+                ALIVE[i].fetch_sub(chunks.len() as u64, Ordering::Relaxed);
+                ALIVE[i + 1].fetch_sub(bytes, Ordering::Relaxed);
+            }
+            BIND_TRIMMED_BYTES.fetch_add(bytes, Ordering::Relaxed);
+        }
+        (chunks, spare.bytes_of(|chunk| chunk.card), bytes)
+    };
+    // Driver releases happen outside the pool lock and off the submitting thread.
+    drop(chunks);
+    let constants_kept = if calm {
+        CARD_CONSTANT_SPARE.lock().unwrap_or_else(|e| e.into_inner()).bytes
+    } else {
+        let (slabs, kept, bytes) = {
+            let mut spare = CARD_CONSTANT_SPARE.lock().unwrap_or_else(|e| e.into_inner());
+            let before = spare.bytes;
+            let slabs = spare.trim_idle_floor(now, idle_ms, 8 << 20, 8 << 20, |_| true);
+            let bytes = before - spare.bytes;
+            let kept = spare.bytes;
+            (slabs, kept, bytes)
+        };
+        drop(slabs);
+        if bytes != 0 {
+            BIND_TRIMMED_BYTES.fetch_add(bytes, Ordering::Relaxed);
+            trimmed += bytes;
+        }
+        kept
+    };
+    if trimmed != 0 {
+        tracing::info!(
+            trimmed,
+            scratch = scratch_kept,
+            constants = constants_kept,
+            "idle Bind buffers (bytes)"
+        );
+    }
+}
 
 /// Only completed lists have returned these buffers. An allocation taken
 /// for another recording leaves the pool and gets a new age on return.
@@ -3131,6 +3273,23 @@ mod spare_buffer_tests {
         assert_eq!(pool.bytes, 1);
         assert_eq!(pool.trim_idle(11, 5, |_| true), [cap - 1]);
         assert_eq!(pool.give(0, cap, cap, 11), None);
+    }
+
+    #[test]
+    fn floor_and_budget_keep_the_hot_end_and_stay_within_bounds() {
+        let mut pool = Spare::new();
+        for i in 0..5 {
+            assert_eq!(pool.give(i, 4, 20, 0), None);
+        }
+        // 20 card bytes, floor 8: at most 12 may go, oldest first.
+        assert_eq!(pool.trim_idle_floor(10, 5, 8, 100, |_| true), vec![0, 1, 2]);
+        assert_eq!(pool.bytes, 8);
+        assert_eq!(pool.bytes_of(|_| true), 8);
+        // Floor stops the sweep; recent items stay as well.
+        assert!(pool.trim_idle_floor(10, 5, 8, 100, |_| true).is_empty());
+        // Under the floor, the budget still bounds one pass, oldest first.
+        assert_eq!(pool.trim_idle_floor(10, 5, 0, 4, |_| true), vec![3]);
+        assert_eq!(pool.take(4), Some(4));
     }
 }
 
@@ -11863,6 +12022,11 @@ impl HostList {
         self.note_gpu_commands(|| true);
     }
 
+    /// Barriers this layer queues are recorded at once on this fork; kept
+    /// for the ray-tracing port's call sites.
+    #[inline(always)]
+    pub(crate) fn flush_pending_barriers(&self) {}
+
     pub(crate) fn invalidate_twin_contents(&self) {
         if self.gpu_work.load(Ordering::Relaxed) == GPU_TWIN_SYNCED {
             self.gpu_work.store(GPU_COMMANDS, Ordering::Relaxed);
@@ -12247,7 +12411,7 @@ impl HostList {
             twin.colour.texture.as_raw() as usize,
             sub,
             depth.shape(),
-            twin.plane.is_some(),
+            twin.has_plane(),
         );
         if let Some(sync) = sync
             && self.gpu_work.load(Ordering::Relaxed) == GPU_TWIN_SYNCED
@@ -12315,7 +12479,7 @@ impl HostList {
         }
         #[cfg(feature = "diagnostics")]
         crate::barriers::stats::add(crate::barriers::stats::TWINS_OUT, 1);
-        let Some(plane) = &twin.plane else { return };
+        let Some(plane) = twin.plane_if_made() else { return };
         crate::query::outside(self, || {
             let [write, back] = crate::barriers::depth_written(depth);
             crate::barriers::record_textures(&self.list, &[write]);

@@ -23,7 +23,7 @@ import {
   systemPage,
 } from './pages/system'
 import { changePath, pickPath, refreshReady } from './paths'
-import { refreshSettings, saveConfig } from './persistence'
+import { refreshSettings, saveConfig, undoConsoleProfile } from './persistence'
 import { el, isBusyProcess, larpRootDir, replaceContent, selectedRuntimes, tx } from './render'
 import { state } from './state'
 import { type ProcessKind, type Tab } from './types'
@@ -290,6 +290,9 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
     case 'reset-setting':
       if (triggerBtn?.dataset.revertKey) await resetSetting(triggerBtn.dataset.revertKey, { changeLanguage, changePath })
       break
+    case 'undo-console-profile':
+      undoConsoleProfile()
+      break
     case 'changed-filter':
       state.changedOnly = !state.changedOnly
       drawSettingsTabContent()
@@ -372,7 +375,7 @@ function mountShell(): void {
   app.innerHTML = `
     <div class="app-frame" id="app-frame">
       <div class="titlebar" data-tauri-drag-region>
-        <span class="titlebar-brand" data-tauri-drag-region><span class="brandmark" data-tauri-drag-region>${icons.logo}</span>VDL-FSR <span class="titlebar-brand-sub">AMD · FSR 4</span><span class="titlebar-version">0.5.0p2</span></span>
+        <span class="titlebar-brand" data-tauri-drag-region><span class="brandmark" data-tauri-drag-region>${icons.logo}</span>VDL-FSR <span class="titlebar-brand-sub">AMD · FSR 4</span><span class="titlebar-version">0.5.0p4</span></span>
         <div class="win-controls" role="group" aria-label="${tx('Window controls')}">
           <button type="button" class="win-btn" data-action="win-min" title="${tx('Minimize')}" aria-label="${tx('Minimize window')}">${icons.winMin}</button>
           <button type="button" class="win-btn" id="win-max-btn" data-action="win-max" title="${tx('Maximize')}" aria-label="${tx('Maximize window')}">${icons.winMax}</button>

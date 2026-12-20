@@ -966,6 +966,10 @@ export default {
   "Sensitivity saved": "حُفظت الحساسية",
   "Series S and Texture Detail −2 levels (fixes textures staying black or blurry on 6 GB cards)": "ملف تعريف Series S وخفض تفاصيل الخامات بمستويين (يعالج بقاء الخامات سوداء أو ضبابية على بطاقات 6 غيغابايت)",
   "Series S uses less video memory. Series X shows more detail.": "يستهلك Series S ذاكرة فيديو أقل، بينما يعرض Series X تفاصيل أكثر.",
+  "PS5 Pro": "PS5 Pro",
+  "Needs 12 GB VRAM": "يتطلب 12 غيغابايت من VRAM",
+  "Undo": "تراجع",
+  "Series S saves VRAM. Series X adds detail. PS5 Pro maxes visuals (12 GB+ VRAM).": "يوفّر Series S ذاكرة VRAM ويزيد Series X التفاصيل. يمنحك PS5 Pro أعلى جودة (12 غيغابايت VRAM على الأقل).",
   "Session": "الجلسة",
   "Set Pagefile to System Managed": "إسناد إدارة ملف ترحيل الصفحات إلى النظام",
   "Set to High performance.": "مضبوط على «أداء عالٍ».",
@@ -1263,4 +1267,6 @@ export default {
   "{0} {1} + {0} FG 2×": "{0} {1} + توليد الإطارات بتقنية {0} 2×",
   "{0} · {1} video memory": "{0} · ذاكرة الفيديو: {1}",
   "The launcher may not be perfect, but I hope you have fun": "قد لا يكون المشغّل مثاليًا، لكنني أتمنى أن تستمتع باللعب",
+  "Memory tuning (RX 7000)": "تحسين الذاكرة (RX 7000)",
+  "Reuse test": "اختبار إعادة الاستخدام",
 } satisfies Record<string, string>

@@ -44,6 +44,9 @@ const CAM_DIR_PAUSED_OFF: u64 = 0x25e;
 
 /// Hold the vehicle camera free for 1.5 s after mouse motion in `auto` mode.
 const AUTO_CENTER_IDLE_DELAY_US: u64 = 1_500_000;
+/// In `on` (stock console) mode, how long after mouse motion stops before the
+/// title's look-active flag is cleared so stock centering can resume.
+const AUTO_CENTER_ON_IDLE_US: u64 = 250_000;
 
 const ENTITY_TYPE_VEHICLE: u8 = 2;
 const ENTITY_TYPE_PED: u8 = 3;
@@ -141,11 +144,9 @@ fn now_us() -> u64 {
     START.elapsed().as_micros() as u64 + 1
 }
 
-/// Records live mouse motion for `VehicleAutoCenter = auto` (1.5 s hold).
+/// Records live mouse motion for vehicle auto-center idle timing.
 pub fn note_mouse_motion() {
-    if AC_HOOKED.load(Ordering::Relaxed)
-        && AUTO_CENTER_MODE.load(Ordering::Relaxed) == AutoCenterMode::Auto as u8
-    {
+    if AC_HOOKED.load(Ordering::Relaxed) {
         LAST_MOUSE_MOVE_US.store(now_us(), Ordering::Relaxed);
     }
 }
@@ -317,7 +318,27 @@ unsafe extern "C" fn ac_returned(_rax: u64, slot: *mut u64) {
 /// Reads the current heading and pitch followed by `camFollowAutoCenter` at `ac`
 /// when auto-centering should be bypassed (`flag == 0` and player seated in a vehicle).
 fn auto_center_state(ac: u64, flag: u64) -> Option<(f32, f32)> {
-    if !should_bypass_auto_center() || (flag & 0xff) != 0 || !ptr_ok(ac) || seat() == Seat::None {
+    if (flag & 0xff) != 0 || !ptr_ok(ac) || seat() == Seat::None {
+        return None;
+    }
+    let mode = AutoCenterMode::from_u8(AUTO_CENTER_MODE.load(Ordering::Relaxed));
+    if mode != AutoCenterMode::Off {
+        let now = now_us();
+        let last = LAST_MOUSE_MOVE_US.load(Ordering::Relaxed);
+        let idle = last == 0 || now.saturating_sub(last) >= if mode == AutoCenterMode::Auto {
+            AUTO_CENTER_IDLE_DELAY_US
+        } else {
+            AUTO_CENTER_ON_IDLE_US
+        };
+        if idle {
+            // The title's own `look_pull` leaves `+0x94` set when the mouse
+            // injected look and it is not cleared while the camera is held or
+            // mouse aim keeps the look block marked active; the stock
+            // `camFollowAutoCenter` skips centering while that flag is set.
+            clear_look_active(ac, mode, now.saturating_sub(last));
+        }
+    }
+    if !should_bypass_auto_center() {
         return None;
     }
     // SAFETY: `ac + 0xd8` and `ac + 0xe0` hold pointers to the current heading and
@@ -334,6 +355,58 @@ fn auto_center_state(ac: u64, flag: u64) -> Option<(f32, f32)> {
         )
     };
     (h.is_finite() && p.is_finite()).then_some((h, p))
+}
+
+/// Clears the title's look-active byte (`LookInputBlock + 0x94`) when the mouse
+/// is idle, so the stock `camFollowAutoCenter::Update` resumes centering.
+fn clear_look_active(ac: u64, mode: AutoCenterMode, idle_us: u64) {
+    static MISMATCH_LOGGED: AtomicBool = AtomicBool::new(false);
+    // SAFETY: `ac` was validated by `ptr_ok`; `ac + 0x38` is the LookInputBlock
+    // pointer read by `camFollowAutoCenter` at `0x140b69ab0`.
+    let lb = unsafe { ((ac + 0x38) as *const u64).read_unaligned() };
+    if !ptr_ok(lb) {
+        if !MISMATCH_LOGGED.swap(true, Ordering::Relaxed) {
+            tracing::warn!(look_block = format_args!("{lb:#x}"), "vehicle controls: auto-center look block pointer invalid");
+        }
+        return;
+    }
+    let last_block = crate::mouselook::last_look_block() as u64;
+    if last_block == 0 || lb != last_block {
+        if last_block != 0 && !MISMATCH_LOGGED.swap(true, Ordering::Relaxed) {
+            tracing::warn!(
+                look_block = format_args!("{lb:#x}"),
+                mouse_look_block = format_args!("{last_block:#x}"),
+                "vehicle controls: auto-center look block differs from mouse look block; not clearing its look-active flag"
+            );
+        }
+        return;
+    }
+    static LAST_DIAG_US: AtomicU64 = AtomicU64::new(0);
+    // SAFETY: the block was validated above as the live LookInputBlock.
+    unsafe {
+        let flag = (lb as *mut u8).add(0x94);
+        let was = flag.read();
+        if was != 0 {
+            flag.write(0);
+        }
+        let now = now_us();
+        let diag = now.saturating_sub(LAST_DIAG_US.load(Ordering::Relaxed)) >= 2_000_000;
+        if was != 0 || diag {
+            LAST_DIAG_US.store(now, Ordering::Relaxed);
+            let weight = ((ac + 0x17c) as *const f32).read_unaligned();
+            let deadline = ((ac + 0x180) as *const i32).read_unaligned();
+            tracing::info!(
+                mode = mode.as_str(),
+                idle_ms = idle_us / 1000,
+                was,
+                look_active = flag.read(),
+                block_matches_mouse = last_block == 0 || lb == last_block,
+                ac_weight = weight,
+                ac_deadline = deadline,
+                "vehicle controls: auto-center look-active flag state"
+            );
+        }
+    }
 }
 
 /// Places a 0x1c-byte damped spring at rest at `val`.

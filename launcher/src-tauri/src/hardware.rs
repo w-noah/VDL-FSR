@@ -42,9 +42,15 @@ pub fn is_rdna4(vendor_id: Option<u32>, gpu: Option<&str>) -> bool {
     series("RX") || series("R")
 }
 
-/// The RDNA 4 memory defaults that `already_set` (the launcher's own
+/// Whether the adapter is an AMD Radeon RX 7000-series or older GPU (RDNA 3
+/// and earlier). RDNA 4 (RX 9000 series) has its own tuning switch.
+pub fn is_rx7000_or_older(vendor_id: Option<u32>, gpu: Option<&str>) -> bool {
+    vendor_id == Some(0x1002) && gpu.is_some() && !is_rdna4(vendor_id, gpu)
+}
+
+/// The memory tuning defaults that `already_set` (the launcher's own
 /// environment) does not set.
-pub fn rdna4_memory_defaults(already_set: impl Fn(&str) -> bool) -> Vec<(&'static str, &'static str)> {
+pub fn memory_tuning_defaults(already_set: impl Fn(&str) -> bool) -> Vec<(&'static str, &'static str)> {
     RDNA4_MEMORY_ENV
         .iter()
         .copied()
@@ -79,5 +85,19 @@ mod tests {
             assert_eq!(json["gpu"].as_str(), name);
             assert_eq!(json["vendorId"].as_u64(), vendor.map(u64::from));
         }
+    }
+
+    #[test]
+    fn older_radeon_cards_get_the_second_memory_switch() {
+        for (name, vendor, expected) in [
+            ("AMD Radeon RX 7900 XTX", 0x1002, true),
+            ("AMD Radeon RX 6800 XT", 0x1002, true),
+            ("AMD Radeon RX 5700 XT", 0x1002, true),
+            ("AMD Radeon RX 9070 XT", 0x1002, false),
+            ("NVIDIA GeForce RTX 3070", 0x10de, false),
+        ] {
+            assert_eq!(is_rx7000_or_older(Some(vendor), Some(name)), expected, "{name}");
+        }
+        assert!(!is_rx7000_or_older(None, None));
     }
 }

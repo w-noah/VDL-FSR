@@ -1,3 +1,4 @@
+import { activeConsoleProfile, consoleProfileEdit } from '../../console-profiles'
 import { flashSaved } from '../../feedback'
 import { t } from '../../i18n'
 import { flushSettingWrites, saveConfig } from '../../persistence'
@@ -64,6 +65,15 @@ export async function resetActiveSettingsTab(hooks: ResetHooks): Promise<void> {
   if (state.tab !== 'Settings' || state.settingsTab !== section.id) return
   const changed = changedSettings(sections)
   const keys = section.keys.filter(key => changed.has(key))
+  if (section.id === 'graphics' && activeConsoleProfile() === 'ps5-pro') {
+    // Restore curated Pro overrides before clearing the Graphics section.
+    const { settings } = consoleProfileEdit(state.boot.defaultLaunch.console)
+    for (const [key, value] of Object.entries(settings)) {
+      if (value === 'default') delete state.values[key]
+      else state.values[key] = value
+      state.pendingSettingWrites[key] = value
+    }
+  }
   let launchChanged = false
   for (const key of keys) {
     if (Object.hasOwn(state.boot.defaultLaunch, key)) {

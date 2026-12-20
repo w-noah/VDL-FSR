@@ -1,5 +1,6 @@
 import { backendText } from '../backend-text'
 import { FSR4_UNSUPPORTED_NOTE, icons, segmentedTitleControls } from '../controls'
+import { activeConsoleProfile, consoleUndoAvailable, needsMoreVram } from '../console-profiles'
 import { updateFrameMetrics } from '../frameMetrics'
 import { getLanguage, t } from '../i18n'
 import { NR_HINT, nrDepsWarning, nrLabelHtml, nrToggleHtml } from '../nr'
@@ -151,7 +152,8 @@ function renderFactsBarInner(): string {
     </button>`
   const gameDir = state.config.paths.gameDir.replace(/[\\/]+$/, '')
   const gameName = gameDir.split(/[\\/]/).pop() || gameDir || '—'
-  const consoleName = state.config.launch.console === 'series-s' ? 'Series S' : 'Series X'
+  const profile = activeConsoleProfile()
+  const consoleName = profile === 'ps5-pro' ? 'PS5 Pro' : profile === 'series-s' ? 'Series S' : 'Series X'
   const resolution = state.config.launch.resolution === 'default'
     ? (state.config.launch.console === 'series-s' ? '1920×1080' : '3840×2160')
     : state.config.launch.resolution.replace('x', '×')
@@ -210,11 +212,18 @@ function renderQuickGraphicsInner(): string {
       <div class="quick-pair">${control}</div>
       ${note}
     </div>`
+  const profile = activeConsoleProfile()
+  const lowVram = needsMoreVram('ps5-pro')
+  const undoConsole = consoleUndoAvailable()
+    ? `<button type="button" class="link-btn" data-action="undo-console-profile">${tx('Undo')}</button>` : ''
   return `<div class="quick-grid">
-    ${row(t('Console profile'), t('Series S uses less video memory. Series X shows more detail.'),
-      renderSegmentedHtml('option', 'console', state.config.launch.console, [
-        { value: 'series-s', label: 'Series S' }, { value: 'series-x', label: 'Series X' },
-      ]))}
+    ${row(t('Console profile'), t('Series S saves VRAM. Series X adds detail. PS5 Pro maxes visuals (12 GB+ VRAM).'),
+      renderSegmentedHtml('option', 'console', profile, [
+        { value: 'series-s', label: 'Series S' },
+        { value: 'series-x', label: 'Series X' },
+        { value: 'ps5-pro', label: 'PS5 Pro', title: lowVram ? 'Needs 12 GB VRAM' : undefined },
+      ]) + undoConsole,
+      lowVram && profile === 'ps5-pro' ? `<small class="quick-warn">${tx('Needs 12 GB VRAM')}</small>` : '')}
     ${row(t('Resolution'), '', renderResolutionSelectHtml('quick-resolution'))}
     ${row(t('Upscaler'), displayChoice('upscaler_mode') !== settingValue('upscaler_mode') && up !== 'off'
       ? t('Native is unavailable with these settings. Using Quality.') : '',
@@ -271,8 +280,9 @@ function renderHero(): string {
     </div>
     <aside class="hero-side">
       <span class="hero-side-title">${tx('Special notice')}</span>
-      <span>${tx('Downstream iteration · Free to use and share · Never pay')}</span>
-      <span class="hero-side-credit">${tx('Maintainer:')} <b>hajiyang</b></span>
+      <span>${tx('Free to use and share · Never pay')}</span>
+      <span class="hero-side-credit">${tx('Builder:')} <b>hajiyang</b></span>
+      <button type="button" class="hero-link hero-side-link" data-external-url="https://github.com/HJY-hajiyang/VDL-FSR">VDL-FSR</button>
     </aside>
     <div class="hero-stats">
       <div><span class="hero-stat-label">${esc(t('Game folder'))}</span><bdi dir="ltr" class="hero-stat-path" title="${esc(state.config.paths.gameDir)}">${esc(state.config.paths.gameDir)}</bdi></div>

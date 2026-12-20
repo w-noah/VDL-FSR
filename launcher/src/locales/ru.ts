@@ -1116,6 +1116,10 @@ export default {
   "Series S and Texture Detail −2 levels (fixes textures staying black or blurry on 6 GB cards)": "Профиль Series S и снижение детализации текстур на 2 уровня. Устраняет чёрные или размытые текстуры на картах с 6 ГБ.",
   "Series S uses less VRAM and hits 60 FPS more easily; Series X uses higher console presets.": "Series S использует меньше видеопамяти и легче достигает 60 FPS. Series X использует более высокие настройки графики.",
   "Series S uses less video memory. Series X shows more detail.": "Series S требует меньше видеопамяти. Series X показывает больше деталей.",
+  "PS5 Pro": "PS5 Pro",
+  "Needs 12 GB VRAM": "Требуется 12 ГБ VRAM",
+  "Undo": "Отменить",
+  "Series S saves VRAM. Series X adds detail. PS5 Pro maxes visuals (12 GB+ VRAM).": "Series S экономит VRAM. Series X повышает детализацию. PS5 Pro даёт максимум качества (от 12 ГБ VRAM).",
   "Session": "Сеанс",
   "Set Pagefile to System Managed": "Доверить размер файла подкачки Windows",
   "Set to High performance.": "Выбрана высокая производительность.",
@@ -1477,4 +1481,6 @@ export default {
   "{0} {1} + {0} FG 2×": "{0} «{1}» + генерация кадров {0} 2×",
   "{0} · {1} video memory": "{0} · видеопамять: {1}",
   "The launcher may not be perfect, but I hope you have fun": "Лаунчер может быть не идеален, но надеюсь, что тебе будет весело",
+  "Memory tuning (RX 7000)": "Оптимизация памяти (RX 7000)",
+  "Reuse test": "Тест повторного использования",
 } satisfies Record<string, string>

@@ -1904,7 +1904,7 @@ fn show_nr(s: &State) {
         status_tone,
         status_right: ui_lang::t("更改会自动保存", "Autosaved").to_string(),
         keys,
-        version: "0.5.0p2".to_string(),
+        version: "0.5.0p4".to_string(),
         total_settings: total_settings(s).to_string(),
         scroll: scroll_of(top, NR_ROWS.len()),
     });
@@ -2039,7 +2039,7 @@ fn show_controls(s: &State) {
         status_tone: Tone::Later,
         status_right: ui_lang::t("更改会自动保存", "Autosaved").to_string(),
         keys,
-        version: "0.5.0p2".to_string(),
+        version: "0.5.0p4".to_string(),
         total_settings: total_settings(s).to_string(),
         scroll: scroll_of(top, list.len()),
     });
@@ -2260,7 +2260,7 @@ fn show(s: &mut State) {
         status_tone,
         status_right: ui_lang::t("更改会自动保存", "Autosaved").to_string(),
         keys,
-        version: "0.5.0p2".to_string(),
+        version: "0.5.0p4".to_string(),
         total_settings: total_settings(s).to_string(),
         scroll: scroll_of(top, list.len()),
     });

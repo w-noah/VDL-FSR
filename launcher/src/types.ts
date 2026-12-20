@@ -63,6 +63,7 @@ export interface LaunchOptions {
   dsHaptics: boolean
   dstorageCacheGb: number | null
   rx9000MemoryTuning: boolean
+  rx7000MemoryTuning: boolean
   pipelineWorkers: string
 }
 

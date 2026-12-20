@@ -1,4 +1,4 @@
-//! Intel XeSS frame generation (`LARP_XESS_FG=<2..4>`, the multiplier: 2x to 4x, within what the card offers) from
+//! Intel XeSS frame generation (`LARP_XESS_FG=<2..6>`, the multiplier: 2x to 4x, or experimental 6x, within what the card offers) from
 //! Intel's `libxess_fg.dll` and `libxell.dll` in `LARP_XESS_PATH`. Unlike [`crate::dlssfg`], whose own pacer shows
 //! the frames it generates, XeSS FG is a swap chain: Intel's proxy is made in place of ours ([`swap_chain`]) and
 //! generates and paces the frames itself at each present. It needs Intel's latency library (XeLL) beside it, whose
@@ -141,7 +141,7 @@ struct Api {
 static API: OnceLock<Result<Api, String>> = OnceLock::new();
 static VERSION: OnceLock<String> = OnceLock::new();
 
-/// `LARP_XESS_FG` test override (2..=4; set but invalid: off), read once.
+/// `LARP_XESS_FG` test override (2..=6; set but invalid: off), read once.
 fn env_asked() -> Option<u32> {
     static ENV: OnceLock<Option<u32>> = OnceLock::new();
     *ENV.get_or_init(|| match std::env::var("LARP_XESS_FG") {
@@ -150,7 +150,7 @@ fn env_asked() -> Option<u32> {
                 .trim_end_matches(['x', 'X'])
                 .parse()
                 .ok()
-                .filter(|n| (2..=4).contains(n))
+                .filter(|n| (2..=6).contains(n))
                 .unwrap_or(0),
         ),
         _ => None,
@@ -281,10 +281,10 @@ fn load() -> Result<Api, String> {
     };
     let xell = open("libxell.dll")?;
     let fg = open("libxess_fg.dll")?;
-    // Unlock Intel's provider in memory before any context is made: up to 4x
-    // whenever XeSS is started, so F10 can switch 2x/3x/4x live. Only the known
-    // 1.3.1.78 build is patched.
-    let target = started().saturating_sub(1).max(3);
+    // Unlock Intel's provider in memory before any context is made: up to the
+    // experimental 6x whenever XeSS is started, so F10 can switch 2x/3x/4x/6x
+    // live. Only the known 1.3.1.78 build is patched.
+    let target = started().saturating_sub(1).max(5);
     if started() > 0 && crate::xeunlock::enabled() {
         match crate::xeunlock::apply(fg, target) {
             Ok(build) => {

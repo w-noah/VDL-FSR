@@ -59,6 +59,11 @@ static COUNTS: Counts = Counts {
     kept: AtomicU64::new(0),
 };
 
+/// Bytes of copies alive and of heaps kept, for the card summary.
+pub(crate) fn stats() -> (u64, u64) {
+    (COUNTS.live.load(Relaxed), COUNTS.kept.load(Relaxed))
+}
+
 /// A heap's share of `Counts::kept`, given back when the last copy in it
 /// and the heap's turn as the one placed in are over.
 struct Book {

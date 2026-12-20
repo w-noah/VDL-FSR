@@ -18,6 +18,7 @@ import {
   type LaunchFieldMeta,
   type SegmentedOption,
 } from './controls'
+import { activeConsoleProfile, consoleUndoAvailable, needsMoreVram } from './console-profiles'
 import { getLanguage, t } from './i18n'
 import { runtimePlan } from './runtimePlan'
 import { state } from './state'
@@ -46,6 +47,7 @@ const TITLE_CASE: Values = {
   '2x': '2×',
   '3x': '3×',
   '4x': '4×',
+  '6x': '6×',
   low: 'Low',
   medium: 'Medium',
   high: 'High',
@@ -136,6 +138,7 @@ function isLaunchModified(key: keyof LaunchOptions): boolean {
 
 function isFieldModified(key: string): boolean {
   if (key === 'resolution') return state.config.launch.resolution !== state.boot.defaultLaunch.resolution
+  if (key === 'console') return activeConsoleProfile() !== state.boot.defaultLaunch.console
   const def = state.definitions.get(key)
   if (def && !def.launchOnly) return isTitleModified(key)
   return isLaunchModified(key as keyof LaunchOptions)
@@ -265,7 +268,7 @@ function displayChoice(key: string): string {
     return value === 'xess' ? 'xess' : 'fsr4'
   }
   // FSR frame generation tops out at 2x; higher XeSS-only choices fall back to it.
-  if (key === 'frame_generation' && (value === '3x' || value === '4x') && displayChoice('frame_generator') !== 'xess') return '2x'
+  if (key === 'frame_generation' && (value === '3x' || value === '4x' || value === '6x') && displayChoice('frame_generator') !== 'xess') return '2x'
   return key === 'upscaler_mode' && value === 'native' && !nativeAvailable() ? 'quality' : value
 }
 
@@ -288,12 +291,12 @@ function frameGeneratorOptions(): SegmentedOption[] {
       : option)
 }
 
-/** 3×/4× frame generation is XeSS only; FSR frame generation stays at 2×. */
+/** 3×/4×/6× frame generation is XeSS only; FSR frame generation stays at 2×. */
 function frameGenerationOptions(): SegmentedOption[] {
   const generator = displayChoice('frame_generator')
   return segmentedTitleControls.frame_generation.map(option =>
-    (option.value === '3x' || option.value === '4x') && generator !== 'xess'
-      ? { ...option, disabled: true, title: t('3× and 4× frame generation require XeSS (FSR is limited to 2×).') }
+    (option.value === '3x' || option.value === '4x' || option.value === '6x') && generator !== 'xess'
+      ? { ...option, disabled: true, title: t('3×, 4× and 6× frame generation require XeSS (FSR is limited to 2×).') }
       : option)
 }
 
@@ -410,9 +413,11 @@ function launchChoiceLabel(label: string): string {
 
 function renderLaunchFieldRow(field: LaunchFieldMeta): string {
   const id = 'option-' + field.key
-  const val = state.config.launch[field.key]
-  const modified = isLaunchModified(field.key)
+  const isConsole = field.key === 'console'
+  const val = isConsole ? activeConsoleProfile() : state.config.launch[field.key]
+  const modified = isConsole ? val !== state.boot.defaultLaunch.console : isLaunchModified(field.key)
   const dim = getFieldDimState(field.key)
+  const lowVram = isConsole && needsMoreVram('ps5-pro')
 
   let desc = dim.disabled && dim.offHint ? dim.offHint : field.description
 
@@ -437,7 +442,11 @@ function renderLaunchFieldRow(field: LaunchFieldMeta): string {
       'option',
       field.key,
       String(val),
-      field.choices.map(([v, l]) => ({ value: v, label: l })),
+      field.choices.map(([v, l]) => ({
+        value: v,
+        label: l,
+        title: lowVram && v === 'ps5-pro' ? 'Needs 12 GB VRAM' : undefined,
+      })),
       dim.disabled,
     )
   } else if (field.control === 'select' && field.choices) {
@@ -475,6 +484,9 @@ function renderLaunchFieldRow(field: LaunchFieldMeta): string {
           <span class="mod-dot" title="${esc(t('Modified from default'))}"></span>
         </div>
         ${desc ? '<p class="setting-desc">' + tx(desc) + '</p>' : ''}
+        ${lowVram && val === 'ps5-pro' ? `<p class="setting-warn">${tx('Needs 12 GB VRAM')}</p>` : ''}
+        ${isConsole && consoleUndoAvailable()
+          ? `<button type="button" class="link-btn" data-action="undo-console-profile">${tx('Undo')}</button>` : ''}
       </div>
       <div class="${cellClass}">
         <button type="button" class="btn sm icon-only ghost revert-btn"

@@ -17,8 +17,12 @@ const MAX_DOWNLOAD: u64 = 768 * 1024 * 1024;
 const MAX_MEMBER: u64 = 192 * 1024 * 1024;
 const MAX_BUNDLE: u64 = 1536 * 1024 * 1024;
 const MAX_BUNDLE_MEMBER: u64 = 256 * 1024 * 1024;
+/// Pinned to the release that carries the current NR bundle instead of
+/// `latest`, so publishing an unrelated launcher/game release does not shadow
+/// the download (update this URL together with the hashes below only when the
+/// NR bundle itself changes).
 const NR_BUNDLE_URL: &str =
-    "https://github.com/HJY-hajiyang/VDL-FSR/releases/latest/download/VDL-FSR-NR-deps.zip";
+    "https://github.com/HJY-hajiyang/VDL-FSR/releases/download/v0.5.0-p2/VDL-FSR-NR-deps.zip";
 const NR_BUNDLE_SHA256: &str =
     "f8726ffed95e8969e53feab2455736c83987a56074a93a5cb09f025745feb0d5";
 const NR_WINMM_SHA256: &str =
@@ -28,6 +32,12 @@ const NR_MOCHIZUKI_SHA256: &str =
 const NR_FLOW_SHA256: &str =
     "20a4fd84f99610703661388312210164e1b893c0c1e35c34229b3b39dae997a8";
 const NR_MANIFEST: &str = include_str!("nr_manifest.tsv");
+const NR_VC_RUNTIME: &[&str] = &[
+    "MSVCP140.dll",
+    "MSVCP140_ATOMIC_WAIT.dll",
+    "VCRUNTIME140.dll",
+    "VCRUNTIME140_1.dll",
+];
 const NR_GROUPS: &[&str] = &[
     "winmm.dll",
     "MochizukiNrRuntime.dll",
@@ -640,6 +650,82 @@ fn prepare_dir(root: &Path, package: &Package) -> Result<PathBuf> {
     Ok(dir)
 }
 
+/// Fallback check for an NR archive whose container bytes differ from the
+/// pinned download (re-zipped copy of the same files): all pinned top-level
+/// binaries must match their SHA-256, and every model/shader entry must match
+/// the manifest size.
+fn verify_bundle_members(mut source: impl Read + Seek) -> Result<()> {
+    let mut archive =
+        ZipArchive::new(source).context("Opening the neural rendering dependency archive")?;
+    let manifest: std::collections::HashMap<&'static str, u64> = NR_MANIFEST
+        .lines()
+        .filter_map(|line| {
+            let (name, size) = line.split_once('\t')?;
+            Some((name, size.parse().ok()?))
+        })
+        .collect();
+    let mut seen = std::collections::HashSet::new();
+    for index in 0..archive.len() {
+        let mut entry = archive
+            .by_index(index)
+            .context("Reading the neural rendering dependency archive")?;
+        if entry.is_dir() {
+            continue;
+        }
+        let relative = entry
+            .enclosed_name()
+            .context("The neural rendering dependency archive contains an unsafe path")?;
+        let name = relative.to_string_lossy().replace('\\', "/");
+        ensure!(
+            seen.insert(name.clone()),
+            "The neural rendering dependency archive contains duplicate file {name}"
+        );
+        let size = entry.size();
+        ensure!(size <= MAX_BUNDLE_MEMBER, "{name} exceeds the file size limit");
+        let pinned = match name.as_str() {
+            "winmm.dll" => Some(NR_WINMM_SHA256),
+            "MochizukiNrRuntime.dll" => Some(NR_MOCHIZUKI_SHA256),
+            "AMDNRFinalImageFlow.dll" => Some(NR_FLOW_SHA256),
+            _ => None,
+        };
+        if let Some(expected) = pinned {
+            let actual = hash(&mut entry, MAX_BUNDLE_MEMBER)?;
+            ensure!(
+                actual.eq_ignore_ascii_case(expected),
+                "SHA-256 mismatch for {name} in the neural rendering dependency archive"
+            );
+        } else if name == "OptiScaler.ini" || NR_VC_RUNTIME.contains(&name.as_str()) {
+            continue;
+        } else {
+            let Some(&expected) = manifest.get(name.as_str()) else {
+                bail!("Unexpected file {name} in the neural rendering dependency archive");
+            };
+            ensure!(
+                size == expected,
+                "Size mismatch for {name} in the neural rendering dependency archive"
+            );
+        }
+    }
+    for name in [
+        "winmm.dll",
+        "MochizukiNrRuntime.dll",
+        "AMDNRFinalImageFlow.dll",
+        "OptiScaler.ini",
+    ] {
+        ensure!(
+            seen.contains(name),
+            "The neural rendering dependency archive is missing {name}"
+        );
+    }
+    for &name in manifest.keys() {
+        ensure!(
+            seen.contains(name),
+            "The neural rendering dependency archive is missing {name}"
+        );
+    }
+    Ok(())
+}
+
 fn extract_bundle(
     app: &AppHandle,
     package: &Package,
@@ -822,7 +908,13 @@ pub fn import(app: &AppHandle, root: &Path, id: &str, files: &[PathBuf]) -> Resu
             File::open(file).with_context(|| format!("Opening {}", file.display()))?;
         let actual = hash(&mut source, package.download_limit())?;
         source.seek(SeekFrom::Start(0))?;
-        verify(&actual, sha256, &display)?;
+        if !actual.eq_ignore_ascii_case(sha256) {
+            progress(app, package, &format!("Checking {display} contents"), 0, None);
+            verify_bundle_members(&mut source).with_context(|| {
+                format!("{display} is not a verified neural rendering dependency archive")
+            })?;
+            source.seek(SeekFrom::Start(0))?;
+        }
         progress(app, package, "Extracting neural rendering dependencies", 0, None);
         return extract_bundle(app, package, source, root);
     }

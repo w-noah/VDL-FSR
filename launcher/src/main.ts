@@ -33,7 +33,7 @@ import {
 } from './pages/system'
 import { changePath, pickPath, refreshReady } from './paths'
 import { refreshNrState, setNrEnabled } from './nr'
-import { refreshSettings, saveConfig, saveTitleSetting } from './persistence'
+import { refreshSettings, saveConfig, saveTitleSetting, applyConsoleProfile } from './persistence'
 import { el, formatTimestamp, isRx9000, settingValue } from './render'
 import { beginPreparation, finishPreparation } from './preparation'
 import { applyUiScale, writeUiScale } from './scale'
@@ -134,6 +134,8 @@ function wireEvents(): void {
           saveTitleSetting(key, val)
           ensureLegacyXessGenerator(key, val)
           refreshSettingsViewPreservingFocus()
+        } else if (key === 'console') {
+          applyConsoleProfile(val)
         } else {
           setLaunchOptionValue(key as keyof LaunchOptions, val)
         }
@@ -143,6 +145,8 @@ function wireEvents(): void {
         if (kind === 'setting') {
           saveTitleSetting(key, 'default')
           refreshSettingsViewPreservingFocus()
+        } else if (key === 'console') {
+          applyConsoleProfile(state.boot.defaultLaunch.console)
         } else {
           const defVal = state.boot.defaultLaunch[key as keyof LaunchOptions]
           setLaunchOptionValue(key as keyof LaunchOptions, defVal)
@@ -191,8 +195,8 @@ function wireEvents(): void {
       }
     } else if (target.dataset.setting) {
       const key = target.dataset.setting
-      // FSR frame generation is limited to 2x: drop an old 3x/4x choice.
-      if (key === 'frame_generator' && target.value === 'fsr4' && ['3x', '4x'].includes(settingValue('frame_generation'))) {
+      // FSR frame generation is limited to 2x: drop an old 3x/4x/6x choice.
+      if (key === 'frame_generator' && target.value === 'fsr4' && ['3x', '4x', '6x'].includes(settingValue('frame_generation'))) {
         saveTitleSetting('frame_generation', '2x')
       }
       saveTitleSetting(key, target.value)

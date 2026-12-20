@@ -1096,6 +1096,10 @@ export default {
   "Series S and Texture Detail −2 levels (fixes textures staying black or blurry on 6 GB cards)": "Series S 및 텍스처 세부 묘사 −2단계 (6 GB 카드에서 텍스처가 검게 나오거나 흐려지는 문제 방지)",
   "Series S uses less VRAM and hits 60 FPS more easily; Series X uses higher console presets.": "Series S는 VRAM을 덜 사용해 60 FPS 달성이 쉽고, Series X는 더 높은 콘솔 프리셋을 사용합니다.",
   "Series S uses less video memory. Series X shows more detail.": "Series S는 비디오 메모리를 적게 사용하고 Series X는 더 세밀한 그래픽을 보여 줍니다.",
+  "PS5 Pro": "PS5 Pro",
+  "Needs 12 GB VRAM": "VRAM 12GB 필요",
+  "Undo": "실행 취소",
+  "Series S saves VRAM. Series X adds detail. PS5 Pro maxes visuals (12 GB+ VRAM).": "Series S는 VRAM을 절약하고 Series X는 디테일을 높입니다. PS5 Pro는 최고 화질을 제공합니다(VRAM 12GB 이상).",
   "Session": "플레이 시간",
   "Set Pagefile to System Managed": "페이징 파일을 시스템 관리로 설정",
   "Set to High performance.": "고성능 GPU로 설정되어 있습니다.",
@@ -1444,4 +1448,6 @@ export default {
   "{0} {1} + {0} FG 2×": "{0} {1} + {0} 2× 프레임 생성",
   "{0} · {1} video memory": "{0} · 비디오 메모리 {1}",
   "The launcher may not be perfect, but I hope you have fun": "런처가 완벽하지는 않지만, 즐겁게 플레이하시길 바랍니다",
+  "Memory tuning (RX 7000)": "메모리 최적화 (RX 7000)",
+  "Reuse test": "재사용 테스트",
 } satisfies Record<string, string>

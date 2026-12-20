@@ -122,6 +122,8 @@ static LAST_LOOK_US: AtomicU64 = AtomicU64::new(0);
 static LATCH: std::sync::Mutex<(usize, u64, u32, i32, i32)> = std::sync::Mutex::new((0, 0, 0, 0, 0));
 /// The window raw input was registered for (fallback path when dedicated raw thread is off).
 static RAW_WINDOW: AtomicUsize = AtomicUsize::new(0);
+/// Last `LookInputBlock` the live 1:1 mouse look ran on (for vehicle auto-center).
+static LAST_LOOK_BLOCK: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 /// True once the dedicated `HWND_MESSAGE` raw-input thread has registered mouse
 /// `WM_INPUT` (`RIDEV_INPUTSINK`), decoupling mouse sampling from the title's
 /// once-per-frame `PeekMessageA` pump.
@@ -215,6 +217,11 @@ unsafe extern "C" fn look_entered(regs: *mut Regs) {
     regs.ret = AFTER.load(Ordering::Relaxed) as u64;
 }
 
+/// The `LookInputBlock` the live 1:1 mouse look last ran on (`0` before the first call).
+pub(crate) fn last_look_block() -> usize {
+    LAST_LOOK_BLOCK.load(Ordering::Relaxed)
+}
+
 unsafe extern "C" fn look_returned(_rax: u64, slot: *mut u64) {
     let Some((ret, block)) = LOOK_CALLS.with(|c| c.borrow_mut().pop()) else {
         std::process::abort();
@@ -267,6 +274,7 @@ unsafe extern "C" fn look_returned(_rax: u64, slot: *mut u64) {
     if dx == 0 && dy == 0 {
         return;
     }
+    LAST_LOOK_BLOCK.store(block as usize, Ordering::Relaxed);
     let _ = std::panic::catch_unwind(|| {
         // SAFETY: `block` is the live `LookInputBlock` the look just filled.
         unsafe {

@@ -966,6 +966,10 @@ export default {
   "Sensitivity saved": "Zapisano czułość",
   "Series S and Texture Detail −2 levels (fixes textures staying black or blurry on 6 GB cards)": "Series S i szczegółowość tekstur niższa o 2 poziomy (usuwa problem czarnych lub rozmytych tekstur na kartach z 6 GB pamięci)",
   "Series S uses less video memory. Series X shows more detail.": "Series S zużywa mniej pamięci wideo. Series X wyświetla więcej szczegółów.",
+  "PS5 Pro": "PS5 Pro",
+  "Needs 12 GB VRAM": "Wymaga 12 GB VRAM",
+  "Undo": "Cofnij",
+  "Series S saves VRAM. Series X adds detail. PS5 Pro maxes visuals (12 GB+ VRAM).": "Series S oszczędza VRAM. Series X dodaje szczegóły. PS5 Pro zapewnia maksymalną jakość (min. 12 GB VRAM).",
   "Session": "Sesja",
   "Set Pagefile to System Managed": "Pozwól systemowi zarządzać plikiem stronicowania",
   "Set to High performance.": "Ustaw opcję „Wysoka wydajność”.",
@@ -1263,4 +1267,6 @@ export default {
   "{0} {1} + {0} FG 2×": "{0} {1} + generowanie klatek {0} 2×",
   "{0} · {1} video memory": "{0} · pamięć wideo: {1}",
   "The launcher may not be perfect, but I hope you have fun": "Launcher może nie jest idealny, ale mam nadzieję, że dobrze się bawisz",
+  "Memory tuning (RX 7000)": "Optymalizacja pamięci (RX 7000)",
+  "Reuse test": "Test ponownego użycia",
 } satisfies Record<string, string>

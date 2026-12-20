@@ -531,23 +531,35 @@ svg { flex: none; }
   z-index: 1;
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 2px;
   max-width: 32%;
   text-align: right;
-  font-size: 10.5px;
+  font-size: 9.5px;
   line-height: 1.45;
   color: rgba(255, 244, 246, 0.9);
   text-shadow: 0 1px 2px rgba(60, 0, 8, 0.55);
   pointer-events: none;
 }
 .hero-side-title {
-  font-size: 11px;
+  font-size: 10px;
   font-weight: 850;
   letter-spacing: 0.06em;
   color: #fff;
 }
-.hero-side-credit { font-size: 11.5px; }
-.hero-side-credit b { font-size: 15px; font-weight: 900; letter-spacing: 0.02em; color: #fff; }
+.hero-side-credit {
+  align-self: flex-end;
+  font-size: 10px;
+  font-weight: 600;
+  color: #d7d9e0;
+}
+.hero-side-credit b { font-size: 13.5px; font-weight: 900; letter-spacing: 0.02em; color: #fff; }
+.hero-side-link {
+  pointer-events: auto;
+  align-self: flex-end;
+  margin-top: 2px;
+  padding: 2px 8px;
+  font-size: 9.5px;
+}
 .hero-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
 .hero-chip {
   display: inline-flex; align-items: center; gap: 5px;
@@ -1640,19 +1652,31 @@ html, body {
   z-index: 1;
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  width: 176px;
-  max-width: 176px;
+  gap: 2px;
+  width: 150px;
+  max-width: 150px;
   text-align: right;
-  font-size: 9.5px;
-  line-height: 1.5;
+  font-size: 8.5px;
+  line-height: 1.45;
   color: #8f959f;
   text-shadow: none;
   pointer-events: none;
 }
-.hero-side-title { font-size: 9.5px; font-weight: 700; letter-spacing: 0.25px; color: #e5e7eb; }
-.hero-side-credit { font-size: 10px; color: #c2c7cf; }
-.hero-side-credit b { font-size: 11px; font-weight: 700; letter-spacing: 0.1px; color: #fff; }
+.hero-side-title { font-size: 8.5px; font-weight: 700; letter-spacing: 0.25px; color: #e5e7eb; }
+.hero-side-credit {
+  align-self: flex-end;
+  font-size: 9px;
+  font-weight: 600;
+  color: #c2c7cf;
+}
+.hero-side-credit b { font-size: 13px; font-weight: 900; letter-spacing: 0.2px; color: #fff; }
+.hero-side-link {
+  pointer-events: auto;
+  align-self: flex-end;
+  margin-top: 2px;
+  padding: 2px 7px;
+  font-size: 9px;
+}
 .hero-stats {
   position: relative;
   z-index: 1;

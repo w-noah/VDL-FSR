@@ -1,4 +1,5 @@
 import { segmentedTitleControls, titleSwitchOff } from './controls'
+import { captureConsoleUndo, consoleProfileEdit, takeConsoleUndo } from './console-profiles'
 import { flashSaved, setNotice, updateSyncPill } from './feedback'
 import { t } from './i18n'
 import { el, formatChoiceLabel } from './render'
@@ -115,6 +116,34 @@ function flushSettingWrites(flashLabel?: string): Promise<void> {
   return state.settingsQueue
 }
 
+function commitConsoleProfile(edit: { launch: { console: string }; settings: Values }, label: string): void {
+  state.config.launch.console = edit.launch.console
+  for (const [key, value] of Object.entries(edit.settings)) {
+    state.pendingSettingWrites[key] = value
+    if (value === 'default') delete state.values[key]
+    else state.values[key] = value
+  }
+  window.clearTimeout(state.settingFlushTimer)
+  state.settingFlushTimer = undefined
+  void saveConfig(label).catch(() => undefined)
+  if (Object.keys(edit.settings).length) void flushSettingWrites(label)
+  views.refreshSettingsViewPreservingFocus()
+  views.updateFactsBar()
+}
+
+function applyConsoleProfile(id: string): void {
+  if (!['series-s', 'series-x', 'ps5-pro'].includes(id)) return
+  const edit = consoleProfileEdit(id)
+  captureConsoleUndo()
+  const name = id === 'ps5-pro' ? 'PS5 Pro' : id === 'series-s' ? 'Series S' : 'Series X'
+  commitConsoleProfile(edit, `${t('Console profile')}: ${t(name)}`)
+}
+
+function undoConsoleProfile(): void {
+  const edit = takeConsoleUndo()
+  if (edit) commitConsoleProfile(edit, t('Undo'))
+}
+
 function saveTitleSetting(key: string, nextValue: string, label?: string, debounceMs = 0): void {
   if (state.config?.linux && Object.hasOwn(state.config.linux.pins, key)) return
   state.settingsRequest++ // Invalidate older reads and writes even while this edit is debounced.
@@ -158,9 +187,11 @@ async function refreshSettings(report = false): Promise<void> {
 }
 
 export {
+  applyConsoleProfile,
   flushSettingWrites,
   refreshSettings,
   reportSaveFailure,
   saveConfig,
   saveTitleSetting,
+  undoConsoleProfile,
 }

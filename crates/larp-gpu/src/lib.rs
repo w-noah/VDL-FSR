@@ -22,6 +22,7 @@ pub mod framewaits;
 mod aftermath;
 mod allocators;
 mod heappass;
+mod vendor;
 mod askwhy;
 mod texheap;
 mod barriers;

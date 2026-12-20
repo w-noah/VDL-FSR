@@ -966,6 +966,10 @@ export default {
   "Sensitivity saved": "Hassasiyet kaydedildi",
   "Series S and Texture Detail −2 levels (fixes textures staying black or blurry on 6 GB cards)": "Series S ve doku ayrıntısı −2 seviye (6 GB kartlarda dokuların siyah veya bulanık kalmasını düzeltir)",
   "Series S uses less video memory. Series X shows more detail.": "Series S daha az ekran kartı belleği kullanır. Series X daha fazla ayrıntı gösterir.",
+  "PS5 Pro": "PS5 Pro",
+  "Needs 12 GB VRAM": "12 GB VRAM gerekir",
+  "Undo": "Geri al",
+  "Series S saves VRAM. Series X adds detail. PS5 Pro maxes visuals (12 GB+ VRAM).": "Series S daha az VRAM kullanır. Series X ayrıntıları artırır. PS5 Pro en yüksek kaliteyi sunar (en az 12 GB VRAM).",
   "Session": "Oturum",
   "Set Pagefile to System Managed": "Disk belleği dosyasını sistem yönetimine bırak",
   "Set to High performance.": "Yüksek performansa ayarlı.",
@@ -1263,4 +1267,6 @@ export default {
   "{0} {1} + {0} FG 2×": "{0} {1} + {0} 2× kare oluşturma",
   "{0} · {1} video memory": "{0} · Ekran kartı belleği: {1}",
   "The launcher may not be perfect, but I hope you have fun": "Başlatıcı kusursuz olmayabilir ama umarım eğlenirsin",
+  "Memory tuning (RX 7000)": "Bellek optimizasyonu (RX 7000)",
+  "Reuse test": "Yeniden kullanım testi",
 } satisfies Record<string, string>

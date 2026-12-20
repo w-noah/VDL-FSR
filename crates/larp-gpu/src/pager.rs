@@ -508,25 +508,61 @@ struct State {
     kept: u32,
 }
 
-/// Up to this many arena pages given back stay committed instead of being
-/// decommitted (`VirtualFree`) and re-committed on the next allocation.
-/// Default 256 MB; set `LARP_ARENA_KEEP=0` to disable.
-fn keep_pages() -> u32 {
-    static PAGES: OnceLock<u32> = OnceLock::new();
-    *PAGES.get_or_init(|| {
+/// Returned arena pages stay committed up to this cap (set by
+/// `LARP_ARENA_KEEP`, default 256 MB; 0 disables), lowered under system
+/// commit pressure like VODKA 0.8.1's warm pool: 128 MB under 6 GiB of
+/// commit headroom, none under 3 GiB, none on a low-RAM host.
+const HEADROOM_LOW: u64 = 6 << 30;
+const HEADROOM_CRITICAL: u64 = 3 << 30;
+const KEEP_LOW: u64 = 128 << 20;
+const KEEP_NORMAL: u64 = 512 << 20;
+
+fn configured_keep_mb() -> u64 {
+    static MB: OnceLock<u64> = OnceLock::new();
+    *MB.get_or_init(|| {
         let mb: u64 = std::env::var("LARP_ARENA_KEEP")
             .ok()
             .and_then(|v| v.trim().parse().ok())
             .unwrap_or(256);
-        let pages = (mb.min(1 << 20) << 20) / PAGE as u64;
-        if pages > 0 {
+        let mb = mb.min(1 << 20);
+        if mb > 0 {
             tracing::info!(
                 mb,
                 "streamed memory: up to {mb} MB of returned arena pages stay committed (set LARP_ARENA_KEEP=0 to disable)"
             );
         }
-        pages as u32
+        mb
     })
+}
+
+fn keep_cap_for_headroom(headroom: Option<u64>) -> u64 {
+    match headroom {
+        None => KEEP_NORMAL,
+        Some(h) if h < HEADROOM_CRITICAL => 0,
+        Some(h) if h < HEADROOM_LOW => KEEP_LOW,
+        Some(_) => KEEP_NORMAL,
+    }
+}
+
+static KEEP_LIMIT_BYTES: AtomicU64 = AtomicU64::new(u64::MAX);
+
+/// Samples system commit headroom and refreshes the commit cap of returned
+/// arena pages (outside the allocator's lock). Returns the cap in bytes.
+fn refresh_keep_limit() -> u64 {
+    let configured = configured_keep_mb() << 20;
+    let bytes = if crate::heaps::low_ram() {
+        0
+    } else {
+        configured.min(keep_cap_for_headroom(crate::host::available_commit_headroom()))
+    };
+    KEEP_LIMIT_BYTES.store(bytes, Relaxed);
+    bytes
+}
+
+fn keep_pages() -> u32 {
+    let cached = KEEP_LIMIT_BYTES.load(Relaxed);
+    let bytes = if cached == u64::MAX { refresh_keep_limit() } else { cached };
+    (bytes / PAGE as u64).min(u32::MAX as u64) as u32
 }
 
 /// Settles resting blocks in place, keeping the vector's allocation for later waits.
@@ -551,6 +587,17 @@ static STATE: Mutex<Option<State>> = Mutex::new(None);
 
 fn state() -> std::sync::MutexGuard<'static, Option<State>> {
     STATE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Once a host sweep: refreshes the commit cap of returned arena pages and
+/// decommits kept pages above it (skips a busy pager). Under rarity of
+/// commit headroom or a low-RAM host this gives the kept pages back to the
+/// system (VODKA 0.8.1 `reclaim_kept`).
+pub(crate) fn reclaim_kept() {
+    let limit = (refresh_keep_limit() / PAGE as u64).min(u32::MAX as u64) as u32;
+    let Ok(mut g) = STATE.try_lock() else { return };
+    let Some(st) = g.as_mut() else { return };
+    st.release_kept(limit);
 }
 
 impl State {
@@ -603,6 +650,43 @@ impl State {
             }
         }
         true
+    }
+
+    /// Decommits kept pages so at most `limit` stay committed (under
+    /// system commit pressure, VODKA 0.8.1 `reclaim_kept`).
+    fn release_kept(&mut self, limit: u32) {
+        if self.kept <= limit {
+            return;
+        }
+        let (base, total) = (self.base, self.pages);
+        let mut want = self.kept - limit;
+        let mut p = 0u32;
+        while p < total && want > 0 {
+            let (w, b) = ((p / 64) as usize, p % 64);
+            let kept_here = self.kept_bits.get(w).is_some_and(|word| *word & (1 << b) != 0);
+            if !kept_here {
+                p += 1;
+                continue;
+            }
+            let start = p;
+            while p < total && want > 0 {
+                let (w, b) = ((p / 64) as usize, p % 64);
+                let took = match self.kept_bits.get_mut(w) {
+                    Some(word) if *word & (1 << b) != 0 => {
+                        *word &= !(1 << b);
+                        true
+                    }
+                    _ => false,
+                };
+                if !took {
+                    break;
+                }
+                self.kept -= 1;
+                want -= 1;
+                p += 1;
+            }
+            Self::decommit_at(base, start, p - start);
+        }
     }
 
     fn unkeep(&mut self, page: u32, pages: u32) -> u32 {
@@ -841,7 +925,14 @@ impl State {
     /// becomes a small page first, all of its slots handed out; a small page
     /// emptied goes back, and takes 64 KiB from the title's count. Returns the
     /// resulting contiguous free slot run on the touched small-page class.
-    fn unslot(&mut self, t: &Locked, address: usize, n: u32, what: &str) -> FreedSlots {
+    fn unslot(
+        &mut self,
+        t: &Locked,
+        address: usize,
+        n: u32,
+        what: &str,
+        mut gpu_ranges: Option<&mut Vec<(u64, u64)>>,
+    ) -> FreedSlots {
         let Some(page) = self.page_of(address) else {
             breach(format_args!("{what}: {address:#x} is outside the arena; nothing is given back"));
             return FreedSlots::default();
@@ -898,6 +989,9 @@ impl State {
         // The title's pager unmaps it for both processors.
         let at = self.address(page);
         crate::texevents::unmapped(at, PAGE);
+        if let Some(ranges) = gpu_ranges.as_deref_mut() {
+            ranges.push((at as u64, PAGE as u64));
+        }
         FreedSlots::single(s.gpu, MAX_REUSABLE_SLOTS as u32)
     }
 }
@@ -1241,7 +1335,7 @@ unsafe fn alloc_map_locked_inner(t: &Locked, st: &mut State, map: *mut u8) -> Re
             // SAFETY: as above.
             let at = unsafe { chunk(map, i).add(1).read_unaligned() } as usize;
             if s < BIG {
-                let _ = st.unslot(t, at, slots_for(s), "a refused map's hand-out back");
+                let _ = st.unslot(t, at, slots_for(s), "a refused map's hand-out back", None);
             } else {
                 let kind = if i >= virtuals { Kind::Gpu } else { Kind::Cpu };
                 let _ = st.unblock(at, round64k(s), kind, "a refused map's hand-out back");
@@ -1281,6 +1375,7 @@ fn slots_for(size: u64) -> u32 {
 /// # Safety
 /// As [`alloc_map`].
 pub unsafe fn free_map(map: *mut u8) {
+    let mut placed = crate::resource::PlacedEvicted::new();
     let t = Locked::take();
     // SAFETY: the map's header, by the contract.
     let (mut virtuals, physicals, kept) =
@@ -1294,12 +1389,13 @@ pub unsafe fn free_map(map: *mut u8) {
     };
     let used_before = t.used();
     let mut freed_slots = FreedSlots::default();
+    let mut ranges: Vec<(u64, u64)> = Vec::with_capacity(physicals);
     // The first physical chunk, as the header says.
     let first_physical = virtuals;
     if kept != 0 && virtuals != 0 {
         let i = virtuals - 1;
         let (at, size) = (field(i, 1) as usize, field(i, 2));
-        freed_slots.merge(trim(st, &t, at, size, kept));
+        freed_slots.merge(trim(st, &t, at, size, kept, &mut ranges));
         virtuals -= 1;
     } else if kept != 0 {
         breach(format_args!("a map with a page count and no virtual chunk; the count is not read"));
@@ -1314,7 +1410,13 @@ pub unsafe fn free_map(map: *mut u8) {
         let (at, size) = (field(i, 1) as usize, field(i, 2));
         let gpu = i >= first_physical;
         if size < BIG {
-            freed_slots.merge(st.unslot(&t, at, slots_for(size), "a map's small chunk"));
+            freed_slots.merge(st.unslot(
+                &t,
+                at,
+                slots_for(size),
+                "a map's small chunk",
+                if gpu { Some(&mut ranges) } else { None },
+            ));
             add(if gpu { FREED_SLOTS_GPU } else { FREED_SLOTS_CPU }, 1);
             continue;
         }
@@ -1326,11 +1428,17 @@ pub unsafe fn free_map(map: *mut u8) {
         add(if gpu { FREED_GPU } else { FREED_CPU }, 1);
         if gpu {
             crate::texevents::unmapped(at, bytes as usize);
+            ranges.push((at as u64, bytes));
         }
     }
+    // Both guards still exclude reuse by the pager. Detach the placed
+    // textures of the returned ranges under one table lock, then notify
+    // and retire after dropping both guards.
+    placed.take_batch(&ranges);
     let freed_budget = t.used() < used_before;
     drop(g);
     drop(t);
+    drop(placed);
     notify_freed(freed_budget, freed_slots);
 }
 
@@ -1339,7 +1447,14 @@ pub unsafe fn free_map(map: *mut u8) {
 /// the kept slots' go back (and leave the title's count), and the kept
 /// slots' last page becomes a small page whose slots past them go back.
 /// Returns any resulting free slot run on the touched small-page class.
-fn trim(st: &mut State, t: &Locked, at: usize, size: u64, kept: u16) -> FreedSlots {
+fn trim(
+    st: &mut State,
+    t: &Locked,
+    at: usize,
+    size: u64,
+    kept: u16,
+    gpu_ranges: &mut Vec<(u64, u64)>,
+) -> FreedSlots {
     add(TRIMS, 1);
     let keep = (u64::from(kept) << 12).wrapping_add(0xFFFF) & 0x1FFF_0000;
     let gone = (size.wrapping_add(4095) & !0xFFFF).wrapping_sub(keep);
@@ -1363,7 +1478,13 @@ fn trim(st: &mut State, t: &Locked, at: usize, size: u64, kept: u16) -> FreedSlo
             return FreedSlots::default();
         }
         if kept & 0xF != 0 {
-            return st.unslot(t, at + (usize::from(kept) << 12), 16 - u32::from(kept & 0xF), "a trim");
+            return st.unslot(
+                t,
+                at + (usize::from(kept) << 12),
+                16 - u32::from(kept & 0xF),
+                "a trim",
+                Some(gpu_ranges),
+            );
         }
         return FreedSlots::default();
     }
@@ -1379,7 +1500,13 @@ fn trim(st: &mut State, t: &Locked, at: usize, size: u64, kept: u16) -> FreedSlo
     }
     let n = slots_for(size);
     if u32::from(kept) < n {
-        return st.unslot(t, at + (usize::from(kept) << 12), n - u32::from(kept), "a trim of a small chunk");
+        return st.unslot(
+            t,
+            at + (usize::from(kept) << 12),
+            n - u32::from(kept),
+            "a trim of a small chunk",
+            Some(gpu_ranges),
+        );
     }
     FreedSlots::default()
 }
@@ -1535,10 +1662,10 @@ fn elastic_next(
     room: u64,
     target: u64,
 ) -> u64 {
-    if refused > 0 && card.saturating_sub(room) + ELASTIC_STEP <= target && budget < most {
-        return (budget + ELASTIC_STEP).min(most);
+    if refused > 0 && card.saturating_sub(room) + ELASTIC_STEP <= target && budget <= most {
+        return budget.saturating_add(ELASTIC_STEP).min(most);
     }
-    if budget > base && refused == 0 && (calm >= ELASTIC_CALM || card > target) {
+    if budget > base && ((refused == 0 && calm >= ELASTIC_CALM) || card > target) {
         // Never under the pool's use, rounded up to a step.
         let floor = base.max(used.div_ceil(ELASTIC_STEP) * ELASTIC_STEP);
         return budget.saturating_sub(ELASTIC_STEP).max(floor).min(budget);

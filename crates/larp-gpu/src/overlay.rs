@@ -414,7 +414,7 @@ pub(crate) fn hide_corner() {
 }
 
 /// F9 size relative to the monitor's text scale.
-static PANEL_PERCENT: AtomicU32 = AtomicU32::new(85);
+static PANEL_PERCENT: AtomicU32 = AtomicU32::new(100);
 
 /// Resize the F9 panel on its next drawing, within 50% to 300%.
 pub fn ask_panel_scale(percent: u32) {
@@ -463,6 +463,12 @@ fn resolution_scale(width: u32, height: u32) -> f32 {
 /// F9's automatic size relative to the original 0.75 baseline: slightly
 /// larger (10%) so its default text reads better.
 const F9_AUTO_BOOST: f32 = 1.10;
+/// F9's full cockpit sits one step below the automatic size so it takes
+/// less of the game up; the condensed bar sits a touch below the baseline too.
+const F9_FULL_SCALE: f32 = 0.88;
+/// F9's condensed bar overall size multiplier: slightly smaller so the strip
+/// covers less of the top of the game.
+const F9_BAR_SCALE: f32 = 0.92;
 /// F10's automatic layout scale: 10% smaller overall than the original, so
 /// the menu takes less of the screen and its default text is a little
 /// smaller, still keeping the same proportion at 1080p, 1440p and 4K.
@@ -1929,7 +1935,7 @@ fn raster_console(panel: &Panel, look: Look) -> Picture {
     put(&mut pixels, brand_x, tile_y + 9, "VDL-FSR", p.fg, 1);
     let version_y = tile_y + tile + 8;
     put(&mut pixels, sx + pad, version_y, "AURORA UI", p.fg_muted, 1);
-    put(&mut pixels, sx + pad, version_y + 18, "0.5.0p2", p.fg_subtle, 1);
+    put(&mut pixels, sx + pad, version_y + 18, "0.5.0p4", p.fg_subtle, 1);
     let divider_y = version_y + 42;
     fill(
         &mut pixels,
@@ -2272,6 +2278,9 @@ mod copy {
         /// Blur radius in output pixels when the panel's translucent pixels
         /// frost the game behind them; 0 for a plain alpha blend.
         frost_blur: f32,
+        /// Draw the panel as a full-width strip flush along the top edge
+        /// (used by the condensed F9 bar) instead of at the top-left corner.
+        top_bar: bool,
     }
 
     /// Between the corner's panel and the output's edges, before scaling.
@@ -2319,6 +2328,7 @@ mod copy {
             let auto = super::F9_AUTO_BOOST
                 * super::resolution_scale(output.width, output.height)
                 * super::font_multiplier()
+                * if card.full { super::F9_FULL_SCALE } else { super::F9_BAR_SCALE }
                 / dpi_stretch;
             ((panel as f32 * auto).round() as u32).max(30)
         });
@@ -2386,7 +2396,7 @@ mod copy {
         };
         // SAFETY: the new mapped buffer holds pitch bytes for each row.
         unsafe { encode(picture, texel, data, pitch as usize) };
-        Some(Prepared { buffer, format, footprint, inset, blend: None, frost_blur: 0.0 })
+        Some(Prepared { buffer, format, footprint, inset, blend: None, frost_blur: 0.0, top_bar: false })
     }
 
     /// Uploads a frosted panel as packed straight-alpha RGBA8: translucent
@@ -2442,6 +2452,7 @@ mod copy {
             inset,
             blend: Some((width, height)),
             frost_blur,
+            top_bar: false,
         })
     }
 
@@ -2456,7 +2467,12 @@ mod copy {
         let format = output.format;
         let look = perf_corner_look(card, output)?;
         let picture = cards::raster_perf(card, look);
-        prepare_blend_upload(host, &picture, None, format, look.px(CORNER_INSET), frost_radius(look.scale))
+        let inset = if card.full { look.px(CORNER_INSET) } else { 0 };
+        let mut prepared = prepare_blend_upload(host, &picture, None, format, inset, frost_radius(look.scale))?;
+        // The condensed F9 bar is sized to its content and centred along the
+        // top edge; the full cockpit keeps the usual corner card.
+        prepared.top_bar = !card.full;
+        Some(prepared)
     }
 
     pub(super) fn prepare_banner(card: &ProgressCard, output: Output) -> Option<Prepared> {
@@ -3489,7 +3505,7 @@ float4 texel(float4 at : SV_Position) : SV_Target {
     /// The copy of `panel` (a prepared upload) into an output of `width` by
     /// `height`, at `place`.
     fn panel_copy_from(width: u32, height: u32, place: Place, panel: &Prepared) -> Option<PanelCopy> {
-        let Prepared { buffer, format, footprint, inset, blend, frost_blur } = panel;
+        let Prepared { buffer, format, footprint, inset, blend, frost_blur, top_bar } = panel;
         let inset = *inset;
         let f = footprint.Footprint;
         if f.Width + inset > width || f.Height + inset > height {
@@ -3497,6 +3513,7 @@ float4 texel(float4 at : SV_Position) : SV_Target {
         }
         let offset = match place {
             Place::Middle => [(width - f.Width) / 2, (height - f.Height) / 2],
+            Place::Corner if *top_bar => [width.saturating_sub(f.Width) / 2, 0],
             Place::Corner => [inset, inset],
             Place::Top => [(width - f.Width) / 2, inset],
             Place::BottomLeft => [inset, height.saturating_sub(f.Height + inset)],
