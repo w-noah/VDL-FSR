@@ -285,7 +285,7 @@ impl Runner {
                     output.status.kind = Kind::Shaders;
                     output.message("First start: preparing shaders");
                     let prepare = planned(ctx, config, root, Kind::Shaders, false)?;
-                    let prepared = self.execute(prepare, output, false);
+                    let prepared = self.execute(prepare, output);
                     output.status.kind = Kind::Play;
                     output.status.done = None;
                     output.status.total = None;
@@ -306,11 +306,7 @@ impl Runner {
                 warn_foreign_shaders(config, root, output);
             }
         };
-        let report = self.execute(
-            first,
-            output,
-            kind == Kind::Play && config.launch.auto_minimize,
-        )?;
+        let report = self.execute(first, output)?;
         if self.should_translate(kind, &report, &config.launch.prepare_mode)? {
             output.status.done = None;
             output.status.total = None;
@@ -318,7 +314,7 @@ impl Runner {
             output.note("This runtime uses translate. Compatibility mode may leave the gameplay cache unchanged.");
             self.check_cancelled()?;
             let fallback = planned(ctx, config, root, kind, true)?;
-            let mut report = self.execute(fallback, output, false)?;
+            let mut report = self.execute(fallback, output)?;
             report.compatibility_mode = true;
             return Ok(report);
         }
@@ -344,12 +340,7 @@ impl Runner {
         Ok(fallback)
     }
 
-    fn execute(
-        &self,
-        command: Command,
-        output: &mut Output,
-        minimize_window: bool,
-    ) -> Result<RunReport> {
+    fn execute(&self, command: Command, output: &mut Output) -> Result<RunReport> {
         self.check_cancelled()?;
         let started = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -371,12 +362,6 @@ impl Runner {
             } else {
                 "Starting the Linux runner"
             });
-            if !crate::platform::WRAPPED
-                && minimize_window
-                && let Some(window) = output.app.get_webview_window("main")
-            {
-                let _ = window.minimize();
-            }
         } else if !output.status.message.starts_with("Translating") {
             output.message("Preparing shaders");
         }
@@ -417,9 +402,6 @@ impl Runner {
                 {
                     guest_started = true;
                     output.message("Game running");
-                    if minimize_window && let Some(window) = output.app.get_webview_window("main") {
-                        let _ = window.minimize();
-                    }
                 }
                 diagnostics.observe(output.status.kind, line, &lower);
                 if crate::platform::WRAPPED && output.status.kind == Kind::Shaders {

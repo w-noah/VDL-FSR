@@ -16,7 +16,7 @@ use larp_gpu::ui_lang;
 use crate::modules::gameinput::mnk;
 use crate::vehicle::AutoCenterMode;
 
-use super::{Pick, QUEUED, State, file, save_choice, state, zh, zh_controls};
+use super::{Pick, QUEUED, State, save_choice, state, zh, zh_controls};
 
 /// The menu's actions, as bits of what is held.
 pub const UP: u32 = 1;
@@ -71,6 +71,7 @@ const STICK_SENS_STEPS: &[f32] = &[0.045, 0.075, 0.100, 0.135, 0.175, 0.220, 0.2
 
 #[derive(Clone, Copy, Debug)]
 enum ControlRow {
+    Group(&'static str),
     AimSensitivity,
     StickSensitivity,
     InvertY,
@@ -85,24 +86,121 @@ enum ControlRow {
     ResetDefaults,
 }
 
+fn control_bind(key: &str) -> Option<ControlRow> {
+    mnk::CONTROLS.iter().position(|m| m.key == key).map(ControlRow::Bind)
+}
+
 fn control_rows() -> Vec<ControlRow> {
     let mut rows = vec![
+        ControlRow::Group(ui_lang::t("鼠标", "Mouse")),
         ControlRow::AimSensitivity,
         ControlRow::StickSensitivity,
         ControlRow::InvertY,
+        ControlRow::WheelWeaponSwitch,
+        ControlRow::Group(ui_lang::t("键盘", "Keyboard")),
         ControlRow::SprintMode,
         ControlRow::KeyboardDriving,
         ControlRow::VehicleAutoCenter,
         ControlRow::NativeActions,
-        ControlRow::WheelWeaponSwitch,
         ControlRow::AutoPadLayout,
         ControlRow::PromptStyle,
     ];
-    for i in 0..mnk::CONTROLS.len() {
-        rows.push(ControlRow::Bind(i));
+    let groups: [(&'static str, &[&str]); 6] = [
+        (
+            ui_lang::t("额外 PC 按键", "Extra PC keys"),
+            &["Headlights", "QuickThrow", "SwitchShoulder", "Dive", "VehicleAim", "Focus"],
+        ),
+        (
+            ui_lang::t("载具与飞机", "Vehicles and aircraft"),
+            &[
+                "Horn",
+                "Handbrake",
+                "AircraftYawLeft",
+                "AircraftYawRight",
+                "AircraftPitchForward",
+                "AircraftPitchBack",
+                "AircraftGear",
+            ],
+        ),
+        (
+            ui_lang::t("移动与冲刺", "Movement and sprint"),
+            &["MoveUp", "MoveDown", "MoveLeft", "MoveRight", "Sprint"],
+        ),
+        (
+            ui_lang::t("战斗与动作", "Combat and actions"),
+            &["RT", "LT", "A", "B", "X", "Y", "LB", "RB", "LS", "RS"],
+        ),
+        (
+            ui_lang::t("手机与菜单", "Phone and menus"),
+            &["Menu", "View", "DpadUp", "DpadDown", "DpadLeft", "DpadRight"],
+        ),
+        (
+            ui_lang::t("小游戏右摇杆操作", "Minigame right stick controls"),
+            &["RightStickMouse", "LookUp", "LookDown", "LookLeft", "LookRight"],
+        ),
+    ];
+    for (title, keys) in groups {
+        rows.push(ControlRow::Group(title));
+        for key in keys {
+            if let Some(row) = control_bind(key) {
+                rows.push(row);
+            }
+        }
     }
     rows.push(ControlRow::ResetDefaults);
     rows
+}
+
+fn is_control_group(row: ControlRow) -> bool {
+    matches!(row, ControlRow::Group(_))
+}
+
+/// The cursor rests on a setting, never on a heading.
+fn snap_control(list: &[ControlRow], at: usize) -> usize {
+    let mut at = at.min(list.len().saturating_sub(1));
+    while matches!(list.get(at), Some(ControlRow::Group(_))) {
+        at += 1;
+    }
+    if at >= list.len() { 0 } else { at }
+}
+
+fn step_control(list: &[ControlRow], from: usize, step: isize) -> usize {
+    let n = list.len() as isize;
+    let mut at = from as isize;
+    for _ in 0..n {
+        at = (at + step).rem_euclid(n);
+        if !is_control_group(list[at as usize]) {
+            return at as usize;
+        }
+    }
+    from
+}
+
+/// A heading is never left alone at the foot of a page: the page breaks
+/// before it, so it opens the next page.
+fn control_page_ranges(list: &[ControlRow]) -> Vec<std::ops::Range<usize>> {
+    let mut ranges = Vec::new();
+    let mut start = 0;
+    while start < list.len() {
+        let mut end = (start + VISIBLE).min(list.len());
+        if end < list.len() && end - 1 > start && is_control_group(list[end - 1]) {
+            end -= 1;
+        }
+        ranges.push(start..end);
+        start = end;
+    }
+    if ranges.is_empty() {
+        ranges.push(0..0);
+    }
+    ranges
+}
+
+fn first_control_in(list: &[ControlRow], range: &std::ops::Range<usize>) -> usize {
+    range.clone().find(|&at| !is_control_group(list[at])).unwrap_or(range.start)
+}
+
+fn last_control_in(list: &[ControlRow], range: &std::ops::Range<usize>) -> usize {
+    range.clone().rev().find(|&at| !is_control_group(list[at])).unwrap_or(range.start)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -202,11 +300,11 @@ const NR_STYLE: [NrChoice; 5] = [
     ("4", "完整 N 观感", "Full N Look"),
 ];
 const NR_LOOK: [NrChoice; 2] = [
-    ("0", "标准 (NVIDIA)", "Standard (NVIDIA)"),
+    ("0", "标准（NVIDIA）", "Standard (NVIDIA)"),
     ("1", "AMDNR 柔和", "AMDNR soft"),
 ];
 const NR_SHARPNESS: [NrChoice; 5] = [
-    ("0.00", "关闭 (0.00)", "Off (0.00)"),
+    ("0.00", "关闭（0.00）", "Off (0.00)"),
     ("0.10", "0.10", "0.10"),
     ("0.25", "0.25", "0.25"),
     ("0.50", "0.50", "0.50"),
@@ -472,7 +570,7 @@ fn nr_row_view(row: NrRow) -> (&'static str, String, &'static str, &'static str)
             ),
         ),
         NrRow::Sharpness => (
-            ui_lang::t("锐化 (CAS)", "Sharpening (CAS)"),
+            ui_lang::t("锐化（CAS）", "Sharpening (CAS)"),
             value,
             ui_lang::t("重启生效", "Next start"),
             ui_lang::t(
@@ -670,10 +768,18 @@ fn act_on_nr(s: &mut State, act: u32) {
         s.menu.cursor[NR_PAGE] = (at + NR_ROWS.len() - 1) % NR_ROWS.len();
     } else if act & DOWN != 0 {
         s.menu.cursor[NR_PAGE] = (at + 1) % NR_ROWS.len();
-    } else if act & (LEFT | PREV_PAGE) != 0 {
+    } else if act & LEFT != 0 {
         s.menu.page = (s.menu.page + PAGE_COUNT - 1) % PAGE_COUNT;
-    } else if act & (RIGHT | NEXT_PAGE) != 0 {
+    } else if act & RIGHT != 0 {
         s.menu.page = (s.menu.page + 1) % PAGE_COUNT;
+    } else if act & PREV_PAGE != 0 {
+        let pages = pages_of(NR_ROWS.len());
+        let page = (at / VISIBLE + pages - 1) % pages;
+        s.menu.cursor[NR_PAGE] = (page * VISIBLE + VISIBLE - 1).min(NR_ROWS.len() - 1);
+    } else if act & NEXT_PAGE != 0 {
+        let pages = pages_of(NR_ROWS.len());
+        let page = (at / VISIBLE + 1) % pages;
+        s.menu.cursor[NR_PAGE] = page * VISIBLE;
     } else if act & CONFIRM != 0 {
         if nr_choice_count(row) > 1 {
             s.menu.edit = Some(nr_current_idx(row));
@@ -683,15 +789,6 @@ fn act_on_nr(s: &mut State, act: u32) {
     } else if act & BACK != 0 {
         close(s);
         return;
-    }
-
-    let page = s.menu.page;
-    let at = s.menu.cursor[page];
-    let top = &mut s.menu.top[page];
-    if at < *top {
-        *top = at;
-    } else if at >= *top + VISIBLE {
-        *top = at + 1 - VISIBLE;
     }
 }
 
@@ -730,9 +827,9 @@ struct CloseHold {
 pub(super) struct Menu {
     open: bool,
     page: usize,
-    /// Per page: the option the cursor is on and the first one shown.
+    /// Per section: the row the cursor is on, group headings included. The
+    /// window shown starts at the cursor's page.
     cursor: [usize; PAGE_COUNT],
-    top: [usize; PAGE_COUNT],
     /// While a value is being chosen: its index in the option's picks
     /// (0 the default on settings pages).
     edit: Option<usize>,
@@ -764,6 +861,127 @@ fn on_page(s: &State, page: usize) -> Vec<usize> {
 fn index(pick: Pick) -> usize {
     pick.map_or(0, |i| i + 1)
 }
+
+/// A row of a section: a group heading or one of its settings.
+#[derive(Clone, Copy)]
+enum Slot {
+    Group(&'static str),
+    Opt(usize),
+}
+
+/// The Picture page's groups; its settings stay in the table's order, so a
+/// heading opens each run of settings of one group.
+const PICTURE_GROUPS: usize = 4;
+
+fn picture_group(key: &str) -> usize {
+    match key {
+        "display_mode" | "hdr" | "frame_rate" => 0,
+        "upscaler" | "upscaler_mode" | "upscaler_sharpening" | "frame_generation" | "frame_generator" => 1,
+        "panel_scale" | "menu_scale" | "ui_font_size" => 3,
+        _ => 2,
+    }
+}
+
+fn picture_group_title(group: usize) -> &'static str {
+    match group {
+        0 => ui_lang::t("窗口与显示", "Window & display"),
+        1 => ui_lang::t("超分与帧生成", "Upscaling & frame gen"),
+        2 => ui_lang::t("画面细节", "Picture detail"),
+        _ => ui_lang::t("面板与界面", "Panel & interface"),
+    }
+}
+
+/// The rows of settings page `page` in the order shown; the picture page
+/// opens each group of settings with its heading.
+fn slots_of(s: &State, page: usize) -> Vec<Slot> {
+    let list = on_page(s, page);
+    if page != 0 {
+        return list.into_iter().map(Slot::Opt).collect();
+    }
+    let mut slots = Vec::with_capacity(list.len() + PICTURE_GROUPS);
+    for group in 0..PICTURE_GROUPS {
+        let mut opened = false;
+        for &o in &list {
+            if picture_group(s.opts[o].def.key) != group {
+                continue;
+            }
+            if !opened {
+                slots.push(Slot::Group(picture_group_title(group)));
+                opened = true;
+            }
+            slots.push(Slot::Opt(o));
+        }
+    }
+    slots
+}
+
+fn pages_of(rows: usize) -> usize {
+    rows.div_ceil(VISIBLE).max(1)
+}
+
+/// The pages of a section as ranges of slot indexes, at most [`VISIBLE`]
+/// rows each. A heading is never left alone at the foot: the page breaks
+/// before it, so it opens the next page.
+fn page_ranges(slots: &[Slot]) -> Vec<std::ops::Range<usize>> {
+    let mut ranges = Vec::new();
+    let mut start = 0;
+    while start < slots.len() {
+        let mut end = (start + VISIBLE).min(slots.len());
+        if end < slots.len() && end - 1 > start && matches!(slots[end - 1], Slot::Group(_)) {
+            end -= 1;
+        }
+        ranges.push(start..end);
+        start = end;
+    }
+    if ranges.is_empty() {
+        ranges.push(0..0);
+    }
+    ranges
+}
+
+/// The page `at` is shown on.
+fn page_of(ranges: &[std::ops::Range<usize>], at: usize) -> usize {
+    ranges.iter().position(|range| range.contains(&at)).unwrap_or(0)
+}
+
+/// `at` moved past a heading, so the cursor always rests on a setting.
+fn snap_cursor(slots: &[Slot], at: usize) -> usize {
+    let mut at = at.min(slots.len().saturating_sub(1));
+    while matches!(slots.get(at), Some(Slot::Group(_))) {
+        at += 1;
+    }
+    if at >= slots.len() { 0 } else { at }
+}
+
+/// `from` moved by `step` rows, wrapping, past every heading.
+fn step_opt(slots: &[Slot], from: usize, step: isize) -> usize {
+    let n = slots.len() as isize;
+    let mut at = from as isize;
+    for _ in 0..n {
+        at = (at + step).rem_euclid(n);
+        if matches!(slots[at as usize], Slot::Opt(_)) {
+            return at as usize;
+        }
+    }
+    from
+}
+
+/// The first and last settings of `range`.
+fn first_opt_in(slots: &[Slot], range: &std::ops::Range<usize>) -> usize {
+    range
+        .clone()
+        .find(|&at| matches!(slots[at], Slot::Opt(_)))
+        .unwrap_or(range.start)
+}
+
+fn last_opt_in(slots: &[Slot], range: &std::ops::Range<usize>) -> usize {
+    range
+        .clone()
+        .rev()
+        .find(|&at| matches!(slots[at], Slot::Opt(_)))
+        .unwrap_or(range.start)
+}
+
 
 fn pick(index: usize) -> Pick {
     index.checked_sub(1)
@@ -1006,7 +1224,7 @@ fn control_choice_count(row: ControlRow) -> usize {
         ControlRow::SprintMode => mnk::SprintMode::ALL.len(),
         ControlRow::VehicleAutoCenter => 3,
         ControlRow::PromptStyle => mnk::PromptMode::ALL.len(),
-        ControlRow::Bind(_) | ControlRow::ResetDefaults => 0,
+        ControlRow::Group(_) | ControlRow::Bind(_) | ControlRow::ResetDefaults => 0,
     }
 }
 
@@ -1032,7 +1250,7 @@ fn control_current_idx(row: ControlRow) -> usize {
             .iter()
             .position(|&m| m == mnk::prompt_mode())
             .unwrap_or(0),
-        ControlRow::Bind(_) | ControlRow::ResetDefaults => 0,
+        ControlRow::Group(_) | ControlRow::Bind(_) | ControlRow::ResetDefaults => 0,
     }
 }
 
@@ -1059,7 +1277,7 @@ fn control_choice_text(row: ControlRow, idx: usize) -> String {
             .to_owned(),
         ControlRow::VehicleAutoCenter => match idx {
             0 => ui_lang::t("关闭", "off"),
-            1 => ui_lang::t("自动 (1.5秒)", "auto (1.5 s)"),
+            1 => ui_lang::t("自动（1.5秒）", "auto (1.5 s)"),
             _ => ui_lang::t("开启", "on"),
         }
         .to_owned(),
@@ -1069,7 +1287,7 @@ fn control_choice_text(row: ControlRow, idx: usize) -> String {
             .unwrap_or_default()
             .as_str()
             .to_owned(),
-        ControlRow::Bind(_) | ControlRow::ResetDefaults => String::new(),
+        ControlRow::Group(_) | ControlRow::Bind(_) | ControlRow::ResetDefaults => String::new(),
     }
 }
 
@@ -1185,7 +1403,7 @@ fn apply_control_choice(s: &mut State, row: ControlRow, idx: usize) {
                 }
             })
         }
-        ControlRow::Bind(_) | ControlRow::ResetDefaults => return,
+        ControlRow::Group(_) | ControlRow::Bind(_) | ControlRow::ResetDefaults => return,
     };
     s.menu.note = Some(match res {
         Ok(msg) => msg,
@@ -1201,7 +1419,8 @@ fn apply_control_choice(s: &mut State, row: ControlRow, idx: usize) {
 
 fn act_on_controls(s: &mut State, act: u32) {
     let list = control_rows();
-    let at = s.menu.cursor[CONTROLS_PAGE].min(list.len().saturating_sub(1));
+    let at = snap_control(&list, s.menu.cursor[CONTROLS_PAGE]);
+    s.menu.cursor[CONTROLS_PAGE] = at;
     let Some(&row) = list.get(at) else { return };
     s.menu.note = None;
 
@@ -1221,13 +1440,21 @@ fn act_on_controls(s: &mut State, act: u32) {
     }
 
     if act & UP != 0 {
-        s.menu.cursor[CONTROLS_PAGE] = (at + list.len() - 1) % list.len();
+        s.menu.cursor[CONTROLS_PAGE] = step_control(&list, at, -1);
     } else if act & DOWN != 0 {
-        s.menu.cursor[CONTROLS_PAGE] = (at + 1) % list.len();
-    } else if act & (LEFT | PREV_PAGE) != 0 {
+        s.menu.cursor[CONTROLS_PAGE] = step_control(&list, at, 1);
+    } else if act & LEFT != 0 {
         s.menu.page = (s.menu.page + PAGE_COUNT - 1) % PAGE_COUNT;
-    } else if act & (RIGHT | NEXT_PAGE) != 0 {
+    } else if act & RIGHT != 0 {
         s.menu.page = (s.menu.page + 1) % PAGE_COUNT;
+    } else if act & PREV_PAGE != 0 {
+        let ranges = control_page_ranges(&list);
+        let page = (page_of(&ranges, at) + ranges.len() - 1) % ranges.len();
+        s.menu.cursor[CONTROLS_PAGE] = last_control_in(&list, &ranges[page]);
+    } else if act & NEXT_PAGE != 0 {
+        let ranges = control_page_ranges(&list);
+        let page = (page_of(&ranges, at) + 1) % ranges.len();
+        s.menu.cursor[CONTROLS_PAGE] = first_control_in(&list, &ranges[page]);
     } else if act & CONFIRM != 0 {
         if !mnk::enabled() {
             s.menu.note = Some(
@@ -1269,15 +1496,6 @@ fn act_on_controls(s: &mut State, act: u32) {
         close(s);
         return;
     }
-
-    let page = s.menu.page;
-    let at = s.menu.cursor[page];
-    let top = &mut s.menu.top[page];
-    if at < *top {
-        *top = at;
-    } else if at >= *top + VISIBLE {
-        *top = at + 1 - VISIBLE;
-    }
 }
 
 fn act_on(s: &mut State, act: u32) {
@@ -1290,9 +1508,9 @@ fn act_on(s: &mut State, act: u32) {
         act_on_nr(s, act);
         return;
     }
-    let list = on_page(s, page);
-    let at = s.menu.cursor[page].min(list.len().saturating_sub(1));
-    let Some(&o) = list.get(at) else { return };
+    let slots = slots_of(s, page);
+    let at = snap_cursor(&slots, s.menu.cursor[page]);
+    let Some(Slot::Opt(o)) = slots.get(at).copied() else { return };
     s.menu.note = None;
     if let Some(e) = s.menu.edit {
         let def = s.opts[o].def;
@@ -1316,13 +1534,21 @@ fn act_on(s: &mut State, act: u32) {
         return;
     }
     if act & UP != 0 {
-        s.menu.cursor[page] = (at + list.len() - 1) % list.len();
+        s.menu.cursor[page] = step_opt(&slots, at, -1);
     } else if act & DOWN != 0 {
-        s.menu.cursor[page] = (at + 1) % list.len();
-    } else if act & (LEFT | PREV_PAGE) != 0 {
+        s.menu.cursor[page] = step_opt(&slots, at, 1);
+    } else if act & LEFT != 0 {
         s.menu.page = (page + PAGE_COUNT - 1) % PAGE_COUNT;
-    } else if act & (RIGHT | NEXT_PAGE) != 0 {
+    } else if act & RIGHT != 0 {
         s.menu.page = (page + 1) % PAGE_COUNT;
+    } else if act & PREV_PAGE != 0 {
+        let ranges = page_ranges(&slots);
+        let page = (page_of(&ranges, at) + ranges.len() - 1) % ranges.len();
+        s.menu.cursor[page] = last_opt_in(&slots, &ranges[page]);
+    } else if act & NEXT_PAGE != 0 {
+        let ranges = page_ranges(&slots);
+        let page = (page_of(&ranges, at) + 1) % ranges.len();
+        s.menu.cursor[page] = first_opt_in(&slots, &ranges[page]);
     } else if act & CONFIRM != 0 {
         match s.opts[o].def.env.filter(|_| s.opts[o].env.is_some()) {
             Some(var) => {
@@ -1347,14 +1573,6 @@ fn act_on(s: &mut State, act: u32) {
     } else if act & BACK != 0 {
         close(s);
         return;
-    }
-    let page = s.menu.page;
-    let at = s.menu.cursor[page];
-    let top = &mut s.menu.top[page];
-    if at < *top {
-        *top = at;
-    } else if at >= *top + VISIBLE {
-        *top = at + 1 - VISIBLE;
     }
 }
 
@@ -1503,7 +1721,8 @@ fn when_text(when: When) -> (&'static str, Tone) {
     }
 }
 
-fn nav_items() -> Vec<MenuNav> {
+/// The navigation rail: each section with the page it is on and its count.
+fn nav_items(s: &State) -> Vec<MenuNav> {
     let names = [
         ui_lang::t("画面", "Picture"),
         ui_lang::t("高级", "Advanced"),
@@ -1513,15 +1732,41 @@ fn nav_items() -> Vec<MenuNav> {
     names
         .iter()
         .enumerate()
-        .map(|(i, name)| MenuNav {
-            title: (*name).to_string(),
-            number: format!("{:02}", i + 1),
+        .map(|(i, name)| {
+            let (page, pages) = match i {
+                CONTROLS_PAGE => {
+                    let list = control_rows();
+                    let ranges = control_page_ranges(&list);
+                    let at = snap_control(&list, s.menu.cursor[i]);
+                    (page_of(&ranges, at) + 1, ranges.len())
+                }
+                NR_PAGE => {
+                    let rows = NR_ROWS.len();
+                    let at = s.menu.cursor[i].min(rows.saturating_sub(1));
+                    (at / VISIBLE + 1, pages_of(rows))
+                }
+                _ => {
+                    let slots = slots_of(s, i);
+                    let ranges = page_ranges(&slots);
+                    let at = snap_cursor(&slots, s.menu.cursor[i]);
+                    (page_of(&ranges, at) + 1, ranges.len())
+                }
+            };
+            MenuNav {
+                title: (*name).to_string(),
+                number: format!("{page}/{pages}"),
+            }
         })
         .collect()
 }
 
-fn total_settings(s: &State) -> usize {
-    on_page(s, 0).len() + on_page(s, 1).len() + control_rows().len() + NR_ROWS.len()
+/// "第 1 页" or "Page 1": the page shown within the section.
+fn page_label(page: usize) -> String {
+    if ui_lang::in_english() {
+        format!("Page {}", page + 1)
+    } else {
+        format!("第 {} 页", page + 1)
+    }
 }
 
 fn about_lines(text: &str) -> Vec<String> {
@@ -1543,26 +1788,10 @@ fn blank_row() -> MenuRow {
         selected: false,
         editing: false,
         disabled: false,
+        group: false,
         badge: None,
         slider: None,
     }
-}
-
-/// Shortens a status line to `max` characters, keeping its tail (the useful
-/// end of a path or value) behind an ellipsis.
-fn fit_status(status: String, max: usize) -> String {
-    if status.chars().count() <= max {
-        return status;
-    }
-    let tail: String = status
-        .chars()
-        .rev()
-        .take(max.saturating_sub(3))
-        .collect::<Vec<_>>()
-        .into_iter()
-        .rev()
-        .collect();
-    format!("...{tail}")
 }
 
 fn on_off(on: bool) -> &'static str {
@@ -1591,6 +1820,7 @@ fn prompt_text(mode: mnk::PromptMode) -> &'static str {
 
 fn control_row_view(r: ControlRow) -> (&'static str, String, &'static str, &'static str) {
     match r {
+        ControlRow::Group(_) => ("", String::new(), "", ""),
         ControlRow::AimSensitivity => (
             ui_lang::t("瞄准灵敏度", "Aim sensitivity"),
             format!("{:.4}", mnk::aim_sensitivity()),
@@ -1710,12 +1940,10 @@ fn control_row_view(r: ControlRow) -> (&'static str, String, &'static str, &'sta
 
 fn show_nr(s: &State) {
     let at = s.menu.cursor[NR_PAGE].min(NR_ROWS.len().saturating_sub(1));
-    let top = s.menu.top[NR_PAGE];
+    let top = at / VISIBLE * VISIBLE;
     let installed = super::nr::installed();
     let stopped = super::nr::stopped();
     let live = super::nr::mounted() && !stopped;
-    let live_badge = ui_lang::t("立即生效", "At once");
-    let next_badge = ui_lang::t("重启生效", "Next start");
     let mut view_rows = Vec::with_capacity(VISIBLE);
     for slot in 0..VISIBLE {
         let Some(&row) = NR_ROWS.get(top + slot) else {
@@ -1723,16 +1951,16 @@ fn show_nr(s: &State) {
             continue;
         };
         let selected = top + slot == at;
-        let (label, value, when, _) = nr_row_view(row);
+        let (label, value, _, _) = nr_row_view(row);
         let fixed = matches!(row, NrRow::Placement | NrRow::Backend);
-        let badge = if !installed {
-            (ui_lang::t("未安装", "Unavailable").to_string(), Tone::Dim)
+        let tone = if !installed {
+            Tone::Dim
         } else if fixed {
-            (when.to_string(), Tone::Fixed)
+            Tone::Fixed
         } else if live {
-            (live_badge.to_string(), Tone::Now)
+            Tone::Now
         } else {
-            (next_badge.to_string(), Tone::Later)
+            Tone::Later
         };
         let (value, editing) = if let Some(e) = s.menu.edit.filter(|_| selected) {
             (nr_choice_text(row, e), true)
@@ -1745,124 +1973,41 @@ fn show_nr(s: &State) {
             editing,
             selected,
             disabled: !installed,
-            badge: Some(badge),
+            group: false,
+            badge: Some((String::new(), tone)),
             slider: None,
         });
     }
 
     let row = NR_ROWS[at];
     let about = about_lines(nr_row_view(row).3);
-    let (effect_status, effect_tone, effect_detail) = if !installed {
+    let (status, status_tone) = if !installed {
         (
-            ui_lang::t("未安装运行库", "Runtime missing").to_string(),
-            Tone::Dim,
             ui_lang::t(
-                "当前未安装神经渲染运行库，请先在启动器“运行库”页安装 AMD 神经渲染依赖。",
-                "Neural Rendering runtime is not installed. Install the AMD Neural Rendering dependencies from the launcher's Runtimes page first.",
+                "未安装运行库，请先在启动器“运行库”页安装 AMD 神经渲染依赖。",
+                "Runtime missing · install the AMD Neural Rendering dependencies in the launcher's Runtimes page.",
             )
             .to_string(),
+            Tone::Dim,
         )
     } else if stopped {
         (
-            ui_lang::t("NR非正常，已停止", "NR stopped unexpectedly").to_string(),
-            Tone::Fixed,
             ui_lang::t(
-                "望月（Mochizuki）运行异常，本次会话已停止输出；请重启游戏。",
-                "Mochizuki stopped after an error and stays off for this session; restart the game.",
+                "NR非正常，已停止，请重启游戏。",
+                "NR stopped unexpectedly; restart the game.",
             )
             .to_string(),
+            Tone::Fixed,
         )
+    } else if let Some(note) = &s.menu.note {
+        (note.clone(), Tone::Fixed)
     } else {
-        match row {
-            NrRow::Placement => (
-                ui_lang::t("固定", "Fixed").to_string(),
-                Tone::Fixed,
-                ui_lang::t(
-                    "神经渲染位于 FSR 超分之前，固定不变。",
-                    "Neural rendering stays before FSR upscaling.",
-                )
-                .to_string(),
-            ),
-            NrRow::Backend => (
-                ui_lang::t("固定", "Fixed").to_string(),
-                Tone::Fixed,
-                ui_lang::t(
-                    "仅使用望月（Mochizuki）进程内后端。",
-                    "Uses the in-process Mochizuki backend only.",
-                )
-                .to_string(),
-            ),
-            NrRow::Enabled if live => (
-                live_badge.to_string(),
-                Tone::Now,
-                ui_lang::t(
-                    "通过 AMD-NR 热键 F11 实时开关，并写入 OptiScaler.ini 同步启动器开关。",
-                    "Toggles live through AMD-NR's F11 and writes OptiScaler.ini so the launcher switch follows.",
-                )
-                .to_string(),
-            ),
-            NrRow::Enabled => (
-                next_badge.to_string(),
-                Tone::Later,
-                ui_lang::t(
-                    "写入 OptiScaler.ini 并同步启动器开关；下次启动游戏时生效。",
-                    "Writes OptiScaler.ini and syncs the launcher switch; applies at the next game start.",
-                )
-                .to_string(),
-            ),
-            _ if live => (
-                live_badge.to_string(),
-                Tone::Now,
-                ui_lang::t(
-                    "写入 OptiScaler.ini，并通过 AMD-NR 实时应用到运行中的神经渲染。",
-                    "Writes OptiScaler.ini and applies live through AMD-NR.",
-                )
-                .to_string(),
-            ),
-            _ => (
-                next_badge.to_string(),
-                Tone::Later,
-                ui_lang::t(
-                    "写入 OptiScaler.ini；下次启动游戏（开启神经渲染）时生效。",
-                    "Writes OptiScaler.ini; applies at the next game start with NR enabled.",
-                )
-                .to_string(),
-            ),
-        }
-    };
-
-    let status = if stopped {
-        ui_lang::t(
-            "NR非正常，已停止，请重启游戏。",
-            "NR stopped unexpectedly; restart the game.",
-        )
-        .to_string()
-    } else {
-        s.menu.note.clone().unwrap_or_else(|| {
-            if !installed {
-                ui_lang::t(
-                    "未安装运行库，请先在启动器“运行库”页安装 AMD 神经渲染依赖。",
-                    "Runtime missing · install the AMD Neural Rendering dependencies in the launcher's Runtimes page.",
-                )
-                .to_string()
-            } else if ui_lang::in_english() {
-                format!("Config: {}", super::nr::ini_display())
-            } else {
-                format!("配置：{}", super::nr::ini_display())
-            }
-        })
-    };
-    let status_tone = if stopped {
-        Tone::Fixed
-    } else if installed {
-        Tone::Later
-    } else {
-        Tone::Dim
+        (String::new(), Tone::Text)
     };
     let keys = if !installed {
         key_items(&[
             ("↑↓", ui_lang::t("移动", "move")),
-            ("←→", ui_lang::t("切页", "page")),
+            ("←→", ui_lang::t("栏目", "section")),
             ("Esc", ui_lang::t("关闭", "close")),
             ("F10", ui_lang::t("隐藏", "hide")),
         ])
@@ -1875,12 +2020,15 @@ fn show_nr(s: &State) {
     } else {
         key_items(&[
             ("↑↓", ui_lang::t("移动", "move")),
-            ("←→", ui_lang::t("切页", "page")),
+            ("←→", ui_lang::t("栏目", "section")),
+            ("Pg", ui_lang::t("翻页", "page")),
             ("Enter", ui_lang::t("修改", "change")),
             ("Esc", ui_lang::t("关闭", "close")),
             ("F10", ui_lang::t("隐藏", "hide")),
         ])
     };
+    let pages = pages_of(NR_ROWS.len());
+    let page = at / VISIBLE;
 
     overlay::show_menu(MenuView {
         page_title: ui_lang::t("神经渲染", "Neural Rendering").to_string(),
@@ -1889,60 +2037,50 @@ fn show_nr(s: &State) {
             "Mochizuki · NR-only controls",
         )
         .to_string(),
-        page_position: format!("{:02}", at + 1),
-        page_total: NR_ROWS.len().to_string(),
-        progress: (at + 1) as f32 / NR_ROWS.len().max(1) as f32,
-        nav: nav_items(),
+        page_position: page_label(page),
+        page_total: pages.to_string(),
+        progress: (page + 1) as f32 / pages as f32,
+        nav: nav_items(s),
         active_page: NR_PAGE,
         rows: view_rows,
+        about_lead: nr_row_view(row).0.to_string(),
         about,
-        effect_title: ui_lang::t("生效方式", "Effect").to_string(),
-        effect_status,
-        effect_tone,
-        effect_detail,
-        status: fit_status(status, 44),
+        status,
         status_tone,
-        status_right: ui_lang::t("更改会自动保存", "Autosaved").to_string(),
         keys,
-        version: "0.5.0p4".to_string(),
-        total_settings: total_settings(s).to_string(),
+        version: "0.5.0p5".to_string(),
         scroll: scroll_of(top, NR_ROWS.len()),
     });
 }
 
 fn show_controls(s: &State) {
     let list = control_rows();
-    let at = s.menu.cursor[CONTROLS_PAGE].min(list.len().saturating_sub(1));
-    let top = s.menu.top[CONTROLS_PAGE];
+    let at = snap_control(&list, s.menu.cursor[CONTROLS_PAGE]);
+    let ranges = control_page_ranges(&list);
+    let shown = page_of(&ranges, at);
+    let range = ranges[shown].clone();
+    let top = range.start;
     let mut view_rows = Vec::with_capacity(VISIBLE);
-    for slot in 0..VISIBLE {
-        let Some(&item) = list.get(top + slot) else {
-            view_rows.push(blank_row());
+    for (slot, &item) in list[range.clone()].iter().enumerate() {
+        if let ControlRow::Group(title) = item {
+            view_rows.push(MenuRow { label: title.to_string(), group: true, ..blank_row() });
             continue;
-        };
-        let selected = top + slot == at;
+        }
+        let selected = range.start + slot == at;
         let (label, value, when, _) = control_row_view(item);
-        let when_tone = if when == ui_lang::t("重启生效", "next start") {
+        let tone = if when == ui_lang::t("重启生效", "next start") {
             Tone::Later
         } else if when == ui_lang::t("改键", "rebind") {
             Tone::Dim
         } else {
             Tone::Now
         };
-        let (value, editing, badge) = if selected && s.menu.rebind.is_some() {
-            (
-                ui_lang::t("[ 请按键... ]", "[ press a key... ]").to_string(),
-                false,
-                (ui_lang::t("等待输入", "waiting").to_string(), Tone::Later),
-            )
+        let (value, editing) = if selected && s.menu.rebind.is_some() {
+            (ui_lang::t("[ 请按键... ]", "[ press a key... ]").to_string(), false)
         } else if let Some(e) = s.menu.edit.filter(|_| selected) {
-            (
-                control_choice_text(item, e),
-                true,
-                (when.to_string(), when_tone),
-            )
+            (control_choice_text(item, e), true)
         } else {
-            (value, false, (when.to_string(), when_tone))
+            (value, false)
         };
         view_rows.push(MenuRow {
             label: label.to_string(),
@@ -1950,52 +2088,36 @@ fn show_controls(s: &State) {
             selected,
             editing,
             disabled: false,
-            badge: Some(badge),
+            group: false,
+            badge: Some((String::new(), tone)),
             slider: None,
         });
     }
     let about_text = list.get(at).map_or("", |&item| control_row_view(item).3);
     let about = about_lines(about_text);
-    let (effect_status, effect_tone, effect_detail) = if s.menu.rebind.is_some() {
+    let (status, status_tone) = if s.menu.rebind.is_some() {
         (
-            ui_lang::t("等待输入", "Waiting").to_string(),
-            Tone::Later,
             ui_lang::t(
                 "按下任意键盘按键或 Mouse1..Mouse5 完成绑定；Esc 取消，Delete 清除。",
                 "Press any key or Mouse1..Mouse5 to bind; Esc cancels, Delete clears.",
             )
             .to_string(),
+            Tone::Later,
         )
-    } else if let Some(ControlRow::Bind(i)) = list.get(at).copied() {
-        let default = mnk::CONTROLS[i].default_text;
-        let detail = if ui_lang::in_english() {
-            format!("Default: {default}. Applied at once and saved to bindings.ini.")
-        } else {
-            format!("默认：{default}。立即生效并保存到 bindings.ini。")
-        };
-        (ui_lang::t("立即生效", "At once").to_string(), Tone::Now, detail)
+    } else if let Some(note) = &s.menu.note {
+        (note.clone(), Tone::Fixed)
+    } else if !mnk::enabled() {
+        (
+            ui_lang::t(
+                "未启用：键鼠已禁用（LARP_MNK=0、Enabled=0 或 bindings.ini 无效）。",
+                "Off: keyboard and mouse disabled (LARP_MNK=0, Enabled=0 or bad bindings.ini).",
+            )
+            .to_string(),
+            Tone::Fixed,
+        )
     } else {
-        let detail = ui_lang::t(
-            "立即生效并保存到 bindings.ini。热键：F5 步行/驾驶，F6 光标，F8 自动回正，[/] 灵敏度。",
-            "Applied at once and saved to bindings.ini; hotkeys F5, F6, F8 and [ ].",
-        );
-        (ui_lang::t("立即生效", "At once").to_string(), Tone::Now, detail.to_string())
+        (String::new(), Tone::Text)
     };
-    let status = s.menu.note.clone().unwrap_or_else(|| match mnk::bindings_path() {
-        Some(p) => {
-            let path = p.display();
-            if ui_lang::in_english() {
-                format!("File: {path}")
-            } else {
-                format!("配置文件：{path}")
-            }
-        }
-        None => ui_lang::t(
-            "未启用：键鼠已禁用（LARP_MNK=0、Enabled=0 或 bindings.ini 无效）。",
-            "Off: keyboard and mouse disabled (LARP_MNK=0, Enabled=0 or bad bindings.ini).",
-        )
-        .to_owned(),
-    });
     let keys = if s.menu.rebind.is_some() {
         key_items(&[
             (ui_lang::t("按键", "Key"), ui_lang::t("绑定", "bind")),
@@ -2011,12 +2133,15 @@ fn show_controls(s: &State) {
     } else {
         key_items(&[
             ("↑↓", ui_lang::t("移动", "move")),
-            ("←→", ui_lang::t("切页", "page")),
+            ("←→", ui_lang::t("栏目", "section")),
+            ("Pg", ui_lang::t("翻页", "page")),
             ("Enter", ui_lang::t("编辑/改键", "edit")),
             ("Esc", ui_lang::t("关闭", "close")),
             ("F10", ui_lang::t("隐藏", "hide")),
         ])
     };
+    let pages = ranges.len();
+    let page = shown;
     overlay::show_menu(MenuView {
         page_title: ui_lang::t("操控", "Controls").to_string(),
         page_subtitle: ui_lang::t(
@@ -2024,23 +2149,18 @@ fn show_controls(s: &State) {
             "Live keyboard and mouse bindings (Classic preset in game)",
         )
         .to_string(),
-        page_position: format!("{:02}", at + 1),
-        page_total: list.len().to_string(),
-        progress: (at + 1) as f32 / list.len().max(1) as f32,
-        nav: nav_items(),
+        page_position: page_label(page),
+        page_total: pages.to_string(),
+        progress: (page + 1) as f32 / pages as f32,
+        nav: nav_items(s),
         active_page: CONTROLS_PAGE,
         rows: view_rows,
+        about_lead: list.get(at).map_or_else(String::new, |&item| control_row_view(item).0.to_string()),
         about,
-        effect_title: ui_lang::t("操作提示", "Effect").to_string(),
-        effect_status,
-        effect_tone,
-        effect_detail,
-        status: fit_status(status, 44),
-        status_tone: Tone::Later,
-        status_right: ui_lang::t("更改会自动保存", "Autosaved").to_string(),
+        status,
+        status_tone,
         keys,
-        version: "0.5.0p4".to_string(),
-        total_settings: total_settings(s).to_string(),
+        version: "0.5.0p5".to_string(),
         scroll: scroll_of(top, list.len()),
     });
 }
@@ -2057,22 +2177,28 @@ fn show(s: &mut State) {
         show_nr(s);
         return;
     }
-    let list = on_page(s, page);
-    let at = s.menu.cursor[page].min(list.len().saturating_sub(1));
-    let top = s.menu.top[page];
+    let slots = slots_of(s, page);
+    let ranges = page_ranges(&slots);
+    let at = snap_cursor(&slots, s.menu.cursor[page]);
+    let shown = page_of(&ranges, at);
+    let range = ranges[shown].clone();
     let mut view_rows = Vec::with_capacity(VISIBLE);
-    for slot in 0..VISIBLE {
-        let Some(&o) = list.get(top + slot) else {
-            view_rows.push(blank_row());
-            continue;
+    for (row, entry) in slots[range.clone()].iter().enumerate() {
+        let index = range.start + row;
+        let o = match *entry {
+            Slot::Opt(o) => o,
+            Slot::Group(title) => {
+                view_rows.push(MenuRow { label: title.to_string(), group: true, ..blank_row() });
+                continue;
+            }
         };
         let opt = &s.opts[o];
-        let selected = top + slot == at;
+        let selected = index == at;
         if opt.def.target == Target::FirstPersonFov {
             let edit = s.menu.edit.filter(|_| selected);
             let r = fov::row(opt, selected, edit);
             if selected || s.menu.edit.is_none() {
-                s.menu.slider = Some(previous.take().unwrap_or_else(|| fov::Slider::new(top + slot, o)));
+                s.menu.slider = Some(previous.take().unwrap_or_else(|| fov::Slider::new(index, o)));
             }
             let text_at = |column: u16| {
                 r.spans
@@ -2091,11 +2217,8 @@ fn show(s: &mut State) {
                 selected,
                 editing: false,
                 disabled: false,
-                badge: r
-                    .spans
-                    .iter()
-                    .find(|sp| sp.column == WHEN_AT + 10)
-                    .map(|sp| (sp.text.clone(), sp.tone)),
+                group: false,
+                badge: Some((String::new(), Tone::Now)),
                 slider: Some(MenuSlider {
                     mark,
                     reset: reset_span.map(|sp| sp.text.clone()).unwrap_or_default(),
@@ -2116,13 +2239,13 @@ fn show(s: &mut State) {
             (None, Some(e)) => {
                 value = opt.text(pick(e));
                 editing = true;
-                let (w, t) = when_text(opt.when(s.live));
-                badge = Some((w.to_string(), t));
+                let (_, tone) = when_text(opt.when(s.live));
+                badge = Some((String::new(), tone));
             }
             (None, None) => {
                 value = opt.text(opt.wanted);
-                let (w, t) = when_text(opt.when(s.live));
-                badge = Some((w.to_string(), t));
+                let (_, tone) = when_text(opt.when(s.live));
+                badge = Some((String::new(), tone));
             }
         }
         view_rows.push(MenuRow {
@@ -2131,81 +2254,47 @@ fn show(s: &mut State) {
             selected,
             editing,
             disabled: false,
+            group: false,
             badge,
             slider: None,
         });
     }
-    let selected = list.get(at).map(|&o| &s.opts[o]);
+    while view_rows.len() < VISIBLE {
+        view_rows.push(blank_row());
+    }
+    let selected = slots.get(at).and_then(|slot| match slot {
+        Slot::Opt(o) => Some(&s.opts[*o]),
+        Slot::Group(_) => None,
+    });
     let about_text = selected.map_or("", |o| setting_about(o.def));
     let about = about_lines(about_text);
-    let (effect, effect_tone, state_line, is_env) = match selected {
-        Some(o) => match (&o.env, o.def.env) {
-            (Some((text, _)), Some(var)) => (
-                if ui_lang::in_english() {
+    let about_lead = selected.map_or_else(String::new, |o| setting_label(o.def).to_string());
+    let mut status = s.menu.note.clone().unwrap_or_default();
+    let mut status_tone = Tone::Later;
+    if s.menu.note.is_none() {
+        if let Some(o) = selected {
+            if let (Some((text, _)), Some(var)) = (&o.env, o.def.env) {
+                status = if ui_lang::in_english() {
                     format!("Fixed by {var}={text}; the file's value has no effect.")
                 } else {
                     format!("由环境变量 {var}={text} 固定；文件中的值不会生效。")
-                },
-                Tone::Fixed,
-                if o.def.target == Target::UpscalerScale {
-                    super::ours_status(o.def.target)
-                } else {
-                    String::new()
-                },
-                true,
-            ),
-            _ => {
-                let when = o.when(s.live);
-                let tone = if matches!(when, When::Now | When::Reset) {
-                    Tone::Now
-                } else {
-                    Tone::Later
                 };
-                let running = if o.wanted != o.running && !matches!(when, When::Now | When::Reset) {
-                    let text = o.text(o.running);
-                    if ui_lang::in_english() {
-                        format!("This run: {text}.")
-                    } else {
-                        format!("本次运行：{text}。")
-                    }
+                status_tone = Tone::Fixed;
+            } else if o.wanted != o.running && matches!(o.when(s.live), When::Start(_)) {
+                status = if ui_lang::in_english() {
+                    format!("This run: {}.", o.text(o.running))
                 } else {
-                    super::ours_status(o.def.target)
+                    format!("本次运行：{}。", o.text(o.running))
                 };
-                (file::when(when), tone, running, false)
+            } else if s.manager.is_none() && o.def.target.in_block() {
+                status = ui_lang::t(
+                    "当前版本未挂钩：不会修改游戏内设置。",
+                    "Not hooked: in-game settings unchanged.",
+                )
+                .to_string();
+                status_tone = Tone::Fixed;
             }
-        },
-        None => (String::new(), Tone::Dim, String::new(), false),
-    };
-    let effect_status = if is_env {
-        ui_lang::t("环境变量", "Environment")
-    } else {
-        match effect_tone {
-            Tone::Now => ui_lang::t("立即生效", "At once"),
-            Tone::Later => ui_lang::t("重启生效", "Next start"),
-            _ => "",
         }
-    }
-    .to_string();
-    let effect_detail = if is_env {
-        effect.clone()
-    } else if effect_tone == Tone::Now {
-        ui_lang::t(
-            "退出菜单后设置保留",
-            "Kept after the menu closes",
-        )
-        .to_string()
-    } else {
-        effect.clone()
-    };
-    let mut status_line = s.menu.note.clone().unwrap_or(state_line);
-    let mut status_tone = Tone::Later;
-    if s.menu.note.is_none() && s.manager.is_none() && selected.is_some_and(|o| o.def.target.in_block()) {
-        status_line = ui_lang::t(
-            "当前版本未挂钩：不会修改游戏内设置。",
-            "Not hooked: in-game settings unchanged.",
-        )
-        .to_string();
-        status_tone = Tone::Fixed;
     }
     let about_page = match PAGES[page] {
         Page::Picture => ui_lang::t(
@@ -2232,43 +2321,41 @@ fn show(s: &mut State) {
     } else {
         key_items(&[
             ("↑↓", ui_lang::t("移动", "move")),
-            ("←→", ui_lang::t("切页", "page")),
+            ("←→", ui_lang::t("栏目", "section")),
+            ("Pg", ui_lang::t("翻页", "page")),
             ("Enter", ui_lang::t("修改", "change")),
             ("Esc", ui_lang::t("关闭", "close")),
             ("F10", ui_lang::t("隐藏", "hide")),
         ])
     };
+    let total_pages = ranges.len();
     overlay::show_menu(MenuView {
-        page_title: match page {
+        page_title: match s.menu.page {
             0 => ui_lang::t("画面", "Picture"),
             _ => ui_lang::t("高级", "Advanced"),
         }
         .to_string(),
         page_subtitle: about_page.to_string(),
-        page_position: format!("{:02}", at + 1),
-        page_total: list.len().to_string(),
-        progress: (at + 1) as f32 / list.len().max(1) as f32,
-        nav: nav_items(),
-        active_page: page,
+        page_position: page_label(shown),
+        page_total: total_pages.to_string(),
+        progress: (shown + 1) as f32 / total_pages as f32,
+        nav: nav_items(s),
+        active_page: s.menu.page,
         rows: view_rows,
+        about_lead,
         about,
-        effect_title: ui_lang::t("生效方式", "Effect").to_string(),
-        effect_status,
-        effect_tone,
-        effect_detail,
-        status: fit_status(status_line, 44),
+        status,
         status_tone,
-        status_right: ui_lang::t("更改会自动保存", "Autosaved").to_string(),
         keys,
-        version: "0.5.0p4".to_string(),
-        total_settings: total_settings(s).to_string(),
-        scroll: scroll_of(top, list.len()),
+        version: "0.5.0p5".to_string(),
+        scroll: scroll_of(range.start, slots.len()),
     });
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::settings::file;
 
     /// Inner width of the settings panel the help text wraps to.
     const COLUMNS: u16 = 44;

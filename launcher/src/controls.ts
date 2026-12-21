@@ -327,10 +327,11 @@ export const launchFields: LaunchFieldMeta[] = [
 export const settingsTabs: { id: SettingsTab; label: string }[] = [
   { id: 'graphics', label: 'Display' },
   { id: 'upscaling', label: 'Upscaling & Frame Gen' },
-  { id: 'quality', label: 'Quality & World' },
-  { id: 'effects', label: 'Effects & Camera' },
-  { id: 'game', label: 'Game & Launcher' },
-  { id: 'folders', label: 'Folders' },
+  { id: 'quality', label: 'Graphics Quality' },
+  { id: 'effects', label: 'Visual Effects' },
+  { id: 'controls', label: 'Controls & View' },
+  { id: 'ui', label: 'Interface' },
+  { id: 'game', label: 'Game & Paths' },
   { id: 'advanced', label: 'Advanced' },
 ]
 
@@ -343,7 +344,7 @@ export interface SegmentedOption {
 }
 
 
-/** Display settings, including the in-game overlay. */
+/** Display settings: resolution, presentation and frame pacing only. */
 export const graphicsTabFields: string[] = [
   'console',
   'display_mode',
@@ -354,16 +355,15 @@ export const graphicsTabFields: string[] = [
   'vsync',
   'frame_rate',
   'gamma',
-  'perfOverlay',
-  'panel_scale',
-  'menu_scale',
-  'hidePipelineBanner',
 ]
+
+/** Launcher interface & overlay keys (moved out of Display). */
+export const uiFields: string[] = ['perfOverlay', 'panel_scale', 'menu_scale', 'hidePipelineBanner']
 
 /** Controller settings. */
 export const dualsenseFields: string[] = ['dsInput', 'dsTriggers', 'dsTriggerStrength', 'dsLightbar', 'dsHaptics']
 
-/** Screen effects and camera settings. */
+/** Screen effects only (post-processing). */
 export const postfxFields: string[] = [
   'motion_blur',
   'depth_of_field',
@@ -371,9 +371,10 @@ export const postfxFields: string[] = [
   'aim_vignette',
   'dark_edges',
   'heat_haze',
-  'first_person',
-  'first_person_fov',
 ]
+
+/** Camera / first-person view keys (split out of post-FX). */
+export const cameraFields: string[] = ['first_person', 'first_person_fov']
 
 /** World detail & population: lower to cut CPU load in the city (applied live). */
 export const worldFields: string[] = ['texture_detail', 'draw_scale', 'crowd_density', 'traffic_density']
@@ -502,8 +503,6 @@ export const segmentedTitleControls: Record<string, SegmentedOption[]> = {
 }
 
 /** Legacy RDNA 3 and older cards only get XeSS frame generation. */
-export const FSR4_UNSUPPORTED_NOTE =
-  'RX 7000 and older do not support FSR4 frame generation, and FSR3 frame generation has compatibility issues, so XeSS is selected.'
 export const FSR4_UNSUPPORTED_TITLE = 'RX 7000 and older do not support FSR4 frame generation.'
 
 export function isBinarySwitchDef(def: Definition): boolean {
@@ -543,7 +542,7 @@ export const icons = {
   mods: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 5.5h2.2a1.4 1.4 0 1 1 2.6 0H10v2.3a1.4 1.4 0 1 1 0 2.6V13H3V5.5Z"/></svg>`,
   setup: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 1.8 13.2 4v3.6c0 3.1-2.2 5.6-5.2 6.6-3-1-5.2-3.5-5.2-6.6V4L8 1.8Z"/><path d="m5.6 8 1.7 1.7 3.2-3.4"/></svg>`,
   brand: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="M7.5 7.5 12 16.5l4.5-9" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
-  logo: `<svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M4 5l8 7-8 7V5z" fill="currentColor"/><path d="M12 5l8 7-8 7V5z" fill="currentColor" opacity=".58"/></svg>`,
+  logo: `<svg viewBox="0 0 64 64" fill="none" aria-hidden="true"><image href="/vdl-mark.png" x="0" y="0" width="64" height="64" preserveAspectRatio="xMidYMid meet"/></svg>`,
   play: `<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M4.2 2.8a.6.6 0 0 1 .9-.52l8.1 4.8a.6.6 0 0 1 0 1.04l-8.1 4.8a.6.6 0 0 1-.9-.52V2.8Z"/></svg>`,
   stop: `<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><rect x="3.5" y="3.5" width="9" height="9" rx="1.2"/></svg>`,
   shaders: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2.2 13.5 5.4v5.2L8 13.8 2.5 10.6V5.4L8 2.2Z"/><path d="M2.5 5.4 8 8.6l5.5-3.2M8 8.6v5.2"/></svg>`,

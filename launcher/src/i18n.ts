@@ -65,6 +65,7 @@ export async function setLanguage(value: string, system: string | null): Promise
   if (serial !== request) return null
   messages = table
   language = next
+  try { localStorage.setItem('vdl.boot.lang', next) } catch { /* ignore */ }
   document.documentElement.lang = next
   document.documentElement.dir = next === 'ar' ? 'rtl' : 'ltr'
   return preference

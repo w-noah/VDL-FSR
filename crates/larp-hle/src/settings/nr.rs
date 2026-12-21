@@ -119,12 +119,6 @@ fn section_bounds(text: &str, section: &str) -> Option<(usize, usize)> {
     None
 }
 
-pub(crate) fn ini_display() -> String {
-    ini_path()
-        .map(|p| p.file_name().map_or_else(|| p.display().to_string(), |n| n.to_string_lossy().into_owned()))
-        .unwrap_or_else(|| "OptiScaler.ini".to_string())
-}
-
 fn get(text: &str, section: &str, key: &str) -> Option<String> {
     let (start, end) = section_bounds(text, section)?;
     for line in text[start..end].lines() {

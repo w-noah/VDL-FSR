@@ -17,6 +17,7 @@ mod runtimes;
 mod save_import;
 mod settings;
 mod shortcut;
+mod update;
 mod window_state;
 
 #[cfg(test)]
@@ -71,6 +72,7 @@ struct Bootstrap {
     config_path: PathBuf,
     default_launch: LaunchOptions,
     definitions: Vec<settings::Definition>,
+    single_key_actions: Vec<String>,
     notice: Option<String>,
     startup_status: Option<serde_json::Value>,
 }
@@ -98,6 +100,7 @@ fn load_bootstrap(state: &Launcher) -> Reply<Bootstrap> {
         config_path,
         default_launch: LaunchOptions::default(),
         definitions: settings::definitions(),
+        single_key_actions: bindings::SINGLE_KEY_ACTIONS.iter().map(|action| (*action).to_owned()).collect(),
         notice,
         startup_status: state.session.lock().unwrap().take_status(),
     })
@@ -167,6 +170,49 @@ fn load_settings(state: State<'_, Launcher>, data_dir: PathBuf) -> Reply<Values>
 fn save_settings(state: State<'_, Launcher>, data_dir: PathBuf, changes: Values) -> Reply<Values> {
     let _lock = settings_write(&state.settings_io)?;
     reply(config::data_dir(&data_dir).and_then(|dir| settings::save(&dir, &changes)))
+}
+
+#[tauri::command]
+fn load_bindings(
+    state: State<'_, Launcher>,
+    bindings_path: PathBuf,
+    game_dir: PathBuf,
+    data_dir: PathBuf,
+) -> Reply<bindings::BindingsPayload> {
+    let _lock = state.settings_io.lock().unwrap();
+    let target = bindings::resolve_path(&bindings_path, &game_dir, &data_dir, &state.base);
+    reply(bindings::load(&target))
+}
+
+#[tauri::command]
+fn save_bindings(
+    state: State<'_, Launcher>,
+    bindings_path: PathBuf,
+    game_dir: PathBuf,
+    data_dir: PathBuf,
+    expected: bindings::Source,
+    bindings: bindings::Bindings,
+) -> Reply<bindings::BindingsPayload> {
+    let _lock = settings_write(&state.settings_io)?;
+    reply(bindings::write_resolved(
+        &bindings_path, &game_dir, &data_dir, &state.base, Some(&expected),
+        |path| bindings::edit(path, &expected, Some(bindings.clone())),
+    ))
+}
+
+#[tauri::command]
+fn reset_bindings(
+    state: State<'_, Launcher>,
+    bindings_path: PathBuf,
+    game_dir: PathBuf,
+    data_dir: PathBuf,
+    expected: bindings::Source,
+) -> Reply<bindings::BindingsPayload> {
+    let _lock = settings_write(&state.settings_io)?;
+    reply(bindings::write_resolved(
+        &bindings_path, &game_dir, &data_dir, &state.base, Some(&expected),
+        |path| bindings::edit(path, &expected, None),
+    ))
 }
 
 fn nr_ini_path() -> Option<PathBuf> {
@@ -596,8 +642,15 @@ fn open_directory(path: &Path) -> Result<()> {
 }
 
 #[tauri::command]
-fn open_logs(state: State<'_, Launcher>) -> Reply<()> {
-    let logs = state.base.join("logs");
+fn open_folder(path: PathBuf) -> Reply<()> {
+    reply((|| {
+        ensure!(path.is_dir(), "The folder does not exist.");
+        open_directory(&path)
+    })())
+}
+
+#[tauri::command]
+fn open_logs(state: State<'_, Launcher>) -> Reply<()> {    let logs = state.base.join("logs");
     if !logs.is_dir() {
         let _settings = settings_write(&state.settings_io)?;
         reply(fs::create_dir_all(&logs).context("Creating the logs folder"))?;
@@ -714,6 +767,9 @@ fn main() {
             shortcut::remove_desktop_shortcut,
             load_settings,
             save_settings,
+            load_bindings,
+            save_bindings,
+            reset_bindings,
             nr_status,
             nr_enabled,
             set_nr_enabled,
@@ -725,6 +781,8 @@ fn main() {
             install_runtimes,
             import_runtime,
             open_logs,
+            open_folder,
+            update::check_update,
             open_cache,
             open_url,
             list_mods,

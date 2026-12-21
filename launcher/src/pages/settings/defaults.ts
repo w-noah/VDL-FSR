@@ -6,6 +6,8 @@ import { isFieldModified, tx } from '../../render'
 import { applyUiScale, readUiScale, writeUiScale } from '../../scale'
 import { state } from '../../state'
 import { views } from '../../views'
+import { bindingChanged } from './bindings'
+import { resetBindingKey, resetBindings } from './keybinds'
 import { settingsSections, type Section } from './sections'
 
 export function changedSettings(sections: Section[]): Set<string> {
@@ -24,6 +26,10 @@ export function changedSettings(sections: Section[]): Set<string> {
         if (state.config.paths[key]) changed.add(key)
       } else if (key === 'desktopShortcut') {
         // Action row, not a stored preference.
+      } else if (key === 'bindings') {
+        // Entry row, not a stored preference.
+      } else if (key.startsWith('bindings.')) {
+        if (bindingChanged(state.bindingsState, key.slice('bindings.'.length))) changed.add(key)
       } else if ((state.definitions.has(key) || Object.hasOwn(state.boot.defaultLaunch, key)) && isFieldModified(key)) {
         changed.add(key)
       }
@@ -65,6 +71,7 @@ export async function resetActiveSettingsTab(hooks: ResetHooks): Promise<void> {
   if (state.tab !== 'Settings' || state.settingsTab !== section.id) return
   const changed = changedSettings(sections)
   const keys = section.keys.filter(key => changed.has(key))
+  const bindingReset = keys.some(key => key.startsWith('bindings.'))
   if (section.id === 'graphics' && activeConsoleProfile() === 'ps5-pro') {
     // Restore curated Pro overrides before clearing the Graphics section.
     const { settings } = consoleProfileEdit(state.boot.defaultLaunch.console)
@@ -89,12 +96,18 @@ export async function resetActiveSettingsTab(hooks: ResetHooks): Promise<void> {
   if (launchChanged) writes.push(saveConfig(label))
   views.drawSettingsTabContent()
   await Promise.all(writes)
+  if (bindingReset) await resetBindings()
   for (const key of keys) {
+    if (key.startsWith('bindings.')) continue
     if (!state.definitions.has(key) && !Object.hasOwn(state.boot.defaultLaunch, key)) await resetSetting(key, hooks)
   }
 }
 
 export async function resetSetting(key: string, hooks: ResetHooks): Promise<void> {
+  if (key.startsWith('bindings.')) {
+    await resetBindingKey(key.slice('bindings.'.length))
+    return
+  }
   if (key === 'language') return hooks.changeLanguage('en')
   if (key === 'hotkeyLanguage') {
     state.config.hotkeyLanguage = 'auto'

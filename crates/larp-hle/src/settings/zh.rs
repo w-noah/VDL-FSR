@@ -5,6 +5,7 @@ pub(super) fn label(key: &str) -> Option<&'static str> {
     match key {
         "resolution" => Some("分辨率"),
         "display_mode" => Some("窗口模式"),
+        "hdr" => Some("HDR10"),
         "frame_rate" => Some("帧率上限"),
         "upscaler" => Some("超分辨率"),
         "upscaler_mode" => Some("超分辨率模式"),

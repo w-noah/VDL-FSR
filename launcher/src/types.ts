@@ -16,7 +16,7 @@ export type Language =
   | 'ko'
 export type Tab = 'Play' | 'Settings' | 'Saves' | 'Mods' | 'System' | 'Logs'
 export type ProcessKind = 'play' | 'shaders'
-export type SettingsTab = 'graphics' | 'upscaling' | 'quality' | 'effects' | 'game' | 'folders' | 'advanced'
+export type SettingsTab = 'graphics' | 'upscaling' | 'quality' | 'effects' | 'controls' | 'ui' | 'game' | 'advanced'
 export type SprintMode = 'click' | 'hold' | 'tap' | 'holda'
 export type PromptStyle = 'auto' | 'keys' | 'xbox' | 'playstation'
 export type AutoCenterMode = 'auto' | 'off' | 'on'
@@ -123,6 +123,7 @@ export interface Bootstrap {
   configPath: string
   defaultLaunch: LaunchOptions
   definitions: Definition[]
+  singleKeyActions: string[]
   notice: string | null
 }
 

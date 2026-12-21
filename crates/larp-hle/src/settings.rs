@@ -106,7 +106,7 @@ impl Opt {
             }
             Some(i) if self.def.target == Target::FirstPersonFov => format!("{}°", self.def.choices[i].text),
             Some(i) if matches!(self.def.target, Target::Upscaler) && self.def.choices[i].text == "off" => {
-                ui_lang::t("游戏默认 (TAAU)", "Game Default (TAAU)").to_owned()
+                ui_lang::t("游戏默认（TAAU）", "Game Default (TAAU)").to_owned()
             }
             Some(i) => local(self.def.choices[i].text),
             None if let Some(ours) = self.def.target.layer_default() => {
@@ -114,7 +114,7 @@ impl Opt {
                 if ui_lang::in_english() {
                     format!("Default ({ours})")
                 } else {
-                    format!("默认 ({ours})")
+                    format!("默认（{ours}）")
                 }
             }
             None => match self.title {
@@ -123,7 +123,7 @@ impl Opt {
                     if ui_lang::in_english() {
                         format!("Game ({title})")
                     } else {
-                        format!("游戏 ({title})")
+                        format!("游戏（{title}）")
                     }
                 }
                 None => ui_lang::t("游戏", "Game").to_owned(),
@@ -388,34 +388,6 @@ fn ours(target: Target, value: Option<f64>) {
             larp_gpu::overlay::ask_font_size(percent);
         }
         Target::Field { .. } | Target::OutputSize { .. } | Target::DrawScale => {}
-    }
-}
-
-/// How one of the layer's own options stands, where it can say: a line
-/// for the menu, empty with nothing to say.
-fn ours_status(target: Target) -> String {
-    match target {
-        Target::Reflex => larp_gpu::reflex::status(),
-        Target::FrameWarp => larp_gpu::framewarp::status(),
-        Target::FrameGeneration => larp_gpu::dlssfg::status(),
-        Target::Upscaler | Target::UpscalerScale => larp_gpu::dlss::status(),
-        Target::Sharpening => larp_gpu::sharpen::status(),
-        Target::RayReconstruction => larp_gpu::rr::status(),
-        Target::FrameGenerator => larp_gpu::dlssfg::status(),
-        Target::TextureDetail => larp_gpu::cardmem::texture_drop_status(),
-        Target::DisplayMode => larp_gpu::display_mode_status(),
-        Target::Hdr => larp_gpu::hdr::status(),
-        Target::CrowdDensity => crate::population::crowd_status(),
-        Target::TrafficDensity => crate::population::traffic_status(),
-        Target::FirstPerson
-        | Target::FirstPersonFov
-        | Target::ScreenEffect(_)
-        | Target::DrawScale
-        | Target::PanelScale
-        | Target::MenuScale
-        | Target::FontSize
-        | Target::Field { .. }
-        | Target::OutputSize { .. } => String::new(),
     }
 }
 

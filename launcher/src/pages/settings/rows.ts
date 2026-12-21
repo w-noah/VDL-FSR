@@ -1,11 +1,13 @@
 import { advancedEngineFields, advancedGroup, advancedGroups, advancedOverrideFields, icons } from '../../controls'
 import { LAUNCHER_LANGUAGES, t } from '../../i18n'
+import { cameraFields, dualsenseFields, gameTabLaunchFields, uiFields } from '../../controls'
 import { NR_HINT, nrDepsWarning, nrLabelHtml, nrToggleHtml } from '../../nr'
 import { renderFieldByKey, renderPathSettingRow, tx } from '../../render'
 import { renderUiScaleControl } from '../../scale'
 import { state } from '../../state'
 import { esc } from '../../ui'
 import { renderLauncherRows } from '../settings-launcher-rows'
+import { renderBindingSettings } from './keybinds'
 import type { Section } from './sections'
 
 function renderAppearanceSection(): string {
@@ -33,7 +35,7 @@ function renderAppearanceSection(): string {
 
   return `
     <div class="adv-section">
-      <h3 class="adv-section-title">${esc(t('Appearance & Language'))}</h3>
+      <h3 class="adv-section-title">${esc(t('Language & Scale'))}</h3>
       <div class="flat-rows">
         <div class="setting-row" data-row-key="language">
           <div class="setting-info">
@@ -62,22 +64,6 @@ function renderAppearanceSection(): string {
           <div class="setting-control-cell">${renderUiScaleControl()}</div>
         </div>
       </div>
-    </div>`
-}
-
-function gameRows(): string {
-  return `
-    ${renderAppearanceSection()}
-    <div class="flat-rows">
-      ${renderLauncherRows()}
-    </div>
-    <div class="adv-section">
-      <h3 class="adv-section-title">${esc(t('Controller'))}</h3>
-      <div class="flat-rows">${fields(['dsInput', 'dsTriggers', 'dsTriggerStrength', 'dsLightbar', 'dsHaptics'])}</div>
-    </div>
-    <div class="adv-section">
-      <h3 class="adv-section-title">${esc(t('Game'))}</h3>
-      <div class="flat-rows">${fields(['gameLanguage', 'autoMinimize', 'skipIntro', 'weatherFix'])}</div>
     </div>`
 }
 
@@ -111,12 +97,20 @@ function nrSettingRow(): string {
 
 export function renderSection(section: Section, filtering: boolean): string {
   switch (section.id) {
+    case 'graphics':
+      return `${group('Console Profile', fields(['console']))}${group('Display Output', fields(['display_mode', 'resolution', 'ultrawide']))}${group('Color & HDR', fields(['hdr', 'gamma']))}${group('Frame Sync', fields(['vsync', 'allowTearing', 'frame_rate']))}`
     case 'upscaling':
-      return `${fields(section.keys)}${state.nrSupported ? nrSettingRow() : ''}`
+      return `${group('Upscaling', fields(['upscaler', 'upscaler_mode', 'upscaler_sharpening']))}${group('Frame Generation', fields(['frame_generation', 'frame_generator']))}${state.nrSupported ? nrSettingRow() : ''}`
+    case 'quality':
+      return `${group('Graphics Quality', fields(['texture_detail', 'draw_scale']))}${group('World Density', fields(['crowd_density', 'traffic_density']))}`
+    case 'effects':
+      return `${group('Lens', fields(['motion_blur', 'depth_of_field']))}${group('Screen', fields(['vignette', 'aim_vignette', 'dark_edges', 'heat_haze']))}`
+    case 'controls':
+      return `${group('Camera & View', fields(cameraFields))}${group('Controller', fields(dualsenseFields))}${renderBindingSettings()}`
+    case 'ui':
+      return `${renderAppearanceSection()}${group('Overlay', fields(uiFields))}${group('Launcher', renderLauncherRows())}`
     case 'game':
-      return gameRows()
-    case 'folders':
-      return folderRows()
+      return `${group('Game', fields(gameTabLaunchFields))}${group('Paths', folderRows())}`
     case 'advanced': {
       const engineKeys = new Set(advancedEngineFields)
       const overrideKeys = new Set(advancedOverrideFields)

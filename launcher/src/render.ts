@@ -1,6 +1,5 @@
 import { backendText } from './backend-text'
 import {
-  FSR4_UNSUPPORTED_NOTE,
   FSR4_UNSUPPORTED_TITLE,
   allowsNative,
   automaticSwitchOptions,
@@ -383,8 +382,6 @@ function renderTitleSettingRow(def: Definition): string {
       </div>`
   }
 
-  const warn = !isRes && def.key === 'frame_generator' && frameGeneratorLocked()
-    ? `<p class="setting-warn">${tx(FSR4_UNSUPPORTED_NOTE)}</p>` : ''
   return `
     <div class="setting-row ${modified ? 'is-modified' : ''} ${dim.disabled ? 'is-dimmed' : ''}" data-row-key="${esc(def.key)}">
       <div class="setting-info">
@@ -394,7 +391,7 @@ function renderTitleSettingRow(def: Definition): string {
             : `<label class="setting-label" for="${id}">${tx(def.label)}</label>`}
           <span class="mod-dot" title="${esc(t('Modified from default'))}"></span>
         </div>
-        ${def.advanced || !desc ? '' : '<p class="setting-desc">' + tx(desc) + '</p>'}${warn}
+        ${def.advanced || !desc ? '' : '<p class="setting-desc">' + tx(desc) + '</p>'}
       </div>
       <div class="${cellClass}">
         <button type="button" class="btn sm icon-only ghost revert-btn"

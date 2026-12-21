@@ -1,5 +1,5 @@
 import { backendText } from '../backend-text'
-import { FSR4_UNSUPPORTED_NOTE, icons, segmentedTitleControls } from '../controls'
+import { icons, segmentedTitleControls } from '../controls'
 import { activeConsoleProfile, consoleUndoAvailable, needsMoreVram } from '../console-profiles'
 import { updateFrameMetrics } from '../frameMetrics'
 import { getLanguage, t } from '../i18n'
@@ -11,7 +11,6 @@ import {
   formatBytes,
   formatDuration,
   frameGenerationOptions,
-  frameGeneratorLocked,
   frameGeneratorOptions,
   getFieldDimState,
   renderPathSettingRow,
@@ -136,9 +135,7 @@ function playHeading(): [string, string] {
       ? t('The game starts when preparation finishes.')
       : t('You can change settings while shaders are prepared.')]
   }
-  const gpu = compactGpuName(state.hardware?.gpu)
-  const vram = state.hardware?.vramBytes
-  return [shadersReady() ? t('Ready to play') : t('Play'), vram ? t('{0} · {1} video memory', gpu, formatBytes(vram)) : gpu]
+  return [shadersReady() ? t('Ready to play') : t('Play'), '']
 }
 
 function renderFactsBarInner(): string {
@@ -152,11 +149,8 @@ function renderFactsBarInner(): string {
     </button>`
   const gameDir = state.config.paths.gameDir.replace(/[\\/]+$/, '')
   const gameName = gameDir.split(/[\\/]/).pop() || gameDir || '—'
-  const profile = activeConsoleProfile()
-  const consoleName = profile === 'ps5-pro' ? 'PS5 Pro' : profile === 'series-s' ? 'Series S' : 'Series X'
-  const resolution = state.config.launch.resolution === 'default'
-    ? (state.config.launch.console === 'series-s' ? '1920×1080' : '3840×2160')
-    : state.config.launch.resolution.replace('x', '×')
+  const gpuName = compactGpuName(state.hardware?.gpu)
+  const vramBytes = state.hardware?.vramBytes
   const runtimeValue = !checked ? t('Checking…')
     : pending.length ? t('Runtimes · {0} pending', pending.length) : t('Runtimes verified')
   const shaderValue = isPreparing() ? t('Shaders · Preparing')
@@ -168,7 +162,7 @@ function renderFactsBarInner(): string {
       'data-tab="System"'),
     fact('shaders', isPreparing() ? 'live' : ready ? 'ok' : 'hollow', t('Shaders'), shaderValue,
       isPreparing() || ready ? 'data-tab="Logs"' : 'data-tab="Play"'),
-    fact('graphics', 'hollow', t('Graphics'), `${consoleName} · ${resolution}`,
+    fact('graphics', 'hollow', t('GPU'), vramBytes ? `${gpuName} · ${formatBytes(vramBytes)}` : gpuName,
       'data-jump-settings="graphics"'),
   ].join('')
 }
@@ -201,8 +195,6 @@ function renderQuickGraphicsInner(): string {
   const up = displayChoice('upscaler')
   const fg = settingValue('frame_generation')
   const generatorDisabled = getFieldDimState('frame_generator').disabled
-  const generatorNote = frameGeneratorLocked()
-    ? `<small class="quick-warn">${tx(FSR4_UNSUPPORTED_NOTE)}</small>` : ''
   const row = (label: string, hint: string, control: string, note = '', labelHtml = false): string => `
     <div class="quick-item">
       <div class="quick-copy">
@@ -230,8 +222,7 @@ function renderQuickGraphicsInner(): string {
       renderSegmentedHtml('setting', 'upscaler', up, segmentedTitleControls.upscaler) +
         renderUpscalerModeSelectHtml('quick-upscaler-mode', up === 'off'))}
     ${row(t('Frame generation'), '',
-      renderSegmentedHtml('setting', 'frame_generation', fg, frameGenerationOptions()) + generatorSelect(generatorDisabled),
-      generatorNote)}
+      renderSegmentedHtml('setting', 'frame_generation', fg, frameGenerationOptions()) + generatorSelect(generatorDisabled))}
     ${row(t('FPS cap'), '', renderSegmentedHtml('setting', 'frame_rate', settingValue('frame_rate'), segmentedTitleControls.frame_rate))}
     ${state.nrSupported ? row(nrLabelHtml(), t(NR_HINT), nrToggleHtml(),
       state.nrDepsReady ? '' : `<small class="quick-warn">${esc(nrDepsWarning())}</small>`, true) : ''}
@@ -254,38 +245,25 @@ function fsrLabel(): string {
 }
 
 function renderHero(): string {
-  const hw = state.hardware
-  const runtime = selectedRuntimes()
-  const ready = state.runtimesChecked && runtime.recommended.length > 0 && runtime.pending.length === 0
-  const prepared = shadersReady()
   const title = tx('Credits:')
-  const gpu = compactGpuName(hw?.gpu)
   const sub = tx('Upscaling notes: RX 9000 uses FSR4 FP8 by default; RX 6000/7000 and older use FSR4 INT8 when supported, otherwise FSR3.')
   return `<section class="hero-card" aria-labelledby="hero-title">
-    <div class="hero-main">
+    <div class="hero-compact">
+    <div class="hero-compact-top">
       <span class="hero-kicker">${icons.brand}<span>AMD Radeon · ${esc(fsrLabel())}</span></span>
-      <div class="hero-title-row">
-        <h2 class="hero-title" id="hero-title">${title}</h2>
-        <button type="button" class="hero-link" data-external-url="https://github.com/skuza-oss/vodka">${tx('Upstream vd-git')}</button>
-        <button type="button" class="hero-link" data-external-url="https://github.com/VGLALALA/vodka-rdna/releases">${tx('Upstream vdr-git')}</button>
-        <button type="button" class="hero-link" data-external-url="https://github.com/3zwr1/AMD-NR---OptiScaler">${tx('AMD-NR')}</button>
-      </div>
-      <p class="hero-sub">${sub}</p>
-      <div class="hero-chips">
-        <span class="hero-chip">${esc(gpu)}</span>
-        ${hw?.driver ? `<span class="hero-chip">${tx('Driver')} · ${esc(hw.driver)}</span>` : ''}
-        <span class="hero-chip ${ready ? 'is-ok' : 'is-warn'}"><span class="dot ${ready ? 'ok' : 'warn'}"></span>${ready ? tx('Runtimes verified') : !state.runtimesChecked ? tx('Checking…') : tx('Runtimes · {0} pending', runtime.pending.length)}</span>
-        <span class="hero-chip ${prepared ? 'is-ok' : ''}"><span class="dot ${prepared ? 'ok' : 'hollow'}"></span>${prepared ? tx('Shaders ready') : tx('Shaders · Not checked')}</span>
-      </div>
+      <span class="hero-compact-meta">
+        <span>${tx('Free to use and share · Never pay')}</span>
+        <span>${tx('Builder:')} <b>hajiyang</b></span>
+        <button type="button" class="hero-link" data-external-url="https://github.com/HJY-hajiyang/VDL-FSR">VDL-FSR</button>
+      </span>
     </div>
-    <aside class="hero-side">
-      <span class="hero-side-title">${tx('Special notice')}</span>
-      <span>${tx('Free to use and share · Never pay')}</span>
-      <span class="hero-side-credit">${tx('Builder:')} <b>hajiyang</b></span>
-      <button type="button" class="hero-link hero-side-link" data-external-url="https://github.com/HJY-hajiyang/VDL-FSR">VDL-FSR</button>
-    </aside>
-    <div class="hero-stats">
-      <div><span class="hero-stat-label">${esc(t('Game folder'))}</span><bdi dir="ltr" class="hero-stat-path" title="${esc(state.config.paths.gameDir)}">${esc(state.config.paths.gameDir)}</bdi></div>
+    <div class="hero-compact-row">
+      <h2 class="hero-title hero-title-sm" id="hero-title">${title}</h2>
+      <button type="button" class="hero-link" data-external-url="https://github.com/skuza-oss/vodka">${tx('Upstream vodka')}</button>
+      <button type="button" class="hero-link" data-external-url="https://github.com/VGLALALA/vodka-rdna/releases">${tx('Upstream vodka-rdna')}</button>
+      <button type="button" class="hero-link" data-external-url="https://github.com/3zwr1/AMD-NR---OptiScaler">${tx('AMD-NR')}</button>
+    </div>
+    <p class="hero-note">${sub}</p>
     </div>
   </section>`
 }
@@ -304,6 +282,7 @@ function renderPathSetup(): string {
 
 function renderPlay(): string {
   const ready = state.ready
+  const dataDir = state.config.paths.dataDir
   return `
     <div class="play-stack">
       <div id="play-hero">${ready ? renderHero() : renderPathSetup()}</div>
@@ -328,7 +307,7 @@ function renderPlay(): string {
 
       ${ready ? `<section class="quick-card" aria-label="${tx('Quick graphics settings')}">
         <div class="section-head">
-          <h2 class="section-title">${tx('Graphics')}</h2>
+          <h2 class="section-title">${tx('Quick graphics')}</h2>
           <span id="settings-sync-pill" class="sync-pill" role="status" hidden></span>
         </div>
         <div id="quick-graphics-body">${renderQuickGraphicsInner()}</div>
@@ -338,26 +317,86 @@ function renderPlay(): string {
         <div class="hint-card">
           <span class="hint-ico">${icons.console}</span>
           <div class="hint-copy">
-            <strong class="hint-title">${tx('Performance Overlay')} <span class="keycap">F9</span></strong>
-            <span class="hint-desc">${tx('Press F9 to show FPS, frame time and video memory use.')}</span>
+            <strong class="hint-title">${tx('In-game hotkeys')}</strong>
+            <div class="hint-rows">
+              <span class="hint-row"><span class="keycap">F9</span><b>${tx('Performance Overlay')}</b>${tx('FPS, frame time and VRAM')}</span>
+              <span class="hint-row"><span class="keycap">F10</span><b>${tx('In-game settings')}</b>${tx('Graphics, upscaling and frame generation')}</span>
+            </div>
           </div>
         </div>
-        <div class="hint-card">
-          <span class="hint-ico">${icons.settings}</span>
-          <div class="hint-copy">
-            <strong class="hint-title">${tx('In-game settings')} <span class="keycap">F10</span></strong>
-            <span class="hint-desc">${tx('Press F10 in game to change graphics and overlays.')}</span>
-          </div>
-        </div>
-        <button type="button" class="hint-card clickable" data-tab="Logs">
+        <button type="button" class="hint-card clickable hint-logs" data-tab="Logs">
           <span class="hint-ico">${icons.runtimes}</span>
           <div class="hint-copy">
-            <strong class="hint-title">${tx('Logs')} <span class="keycap">→</span></strong>
+            <strong class="hint-title">${tx('Logs')}</strong>
             <span class="hint-desc">${tx('Review launch output and runtime status.')}</span>
           </div>
+          <span class="hint-arrow">→</span>
         </button>
       </section>` : ''}
+
+      ${ready ? `<div class="home-modules">
+        <section class="home-mod" aria-labelledby="home-actions-title">
+          <div class="home-mod-head"><h3 class="home-mod-title" id="home-actions-title">${tx('Quick actions')}</h3></div>
+          <div class="home-btns">
+            <button type="button" class="home-btn hi" data-action="open-game">${tx('Open game folder')}</button>
+            ${dataDir ? `<button type="button" class="home-btn" data-action="saves-open" data-destination="${esc(dataDir)}">${tx('Open saves folder')}</button>
+            <button type="button" class="home-btn" data-action="saves-backup" data-destination="${esc(dataDir)}">${tx('Back up saves now')}</button>` : ''}
+            <button type="button" class="home-btn" data-action="open-logs">${tx('Open Logs Folder')}</button>
+          </div>
+        </section>
+        <section class="home-mod" aria-labelledby="home-session-title">
+          <div class="home-mod-head"><h3 class="home-mod-title" id="home-session-title">${tx('Last session')}</h3></div>
+          <div id="home-last-session">${renderLastSessionInner()}</div>
+        </section>
+      </div>` : ''}
     </div>`
+}
+
+const LAST_SESSION_KEY = 'vdl-fsr-last-session'
+let sessionStart: number | null = null
+
+type LastSession = { ms: number; endedAt: number }
+
+function readLastSession(): LastSession | null {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(LAST_SESSION_KEY) ?? 'null') as LastSession | null
+    return parsed && typeof parsed.ms === 'number' && typeof parsed.endedAt === 'number' ? parsed : null
+  } catch {
+    return null
+  }
+}
+
+function formatSessionLength(ms: number): string {
+  const minutes = Math.max(1, Math.round(ms / 60000))
+  const hours = Math.floor(minutes / 60)
+  return hours ? `${hours}h ${minutes % 60}m` : `${minutes}m`
+}
+
+function formatSessionDate(ts: number): string {
+  const d = new Date(ts)
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
+}
+
+function renderLastSessionInner(): string {
+  const last = readLastSession()
+  if (!last) return `<p class="home-stat-empty">${tx('No sessions yet. Launch the game to start tracking.')}</p>`
+  return `<div class="home-stat"><b>${esc(formatSessionLength(last.ms))}</b><span>${tx('Last session')}</span></div>
+    <p class="home-stat-meta">${esc(t('Ended {0}', formatSessionDate(last.endedAt)))}</p>`
+}
+
+function trackSession(): void {
+  if (isPlaying()) {
+    if (sessionStart === null) sessionStart = Date.now()
+    return
+  }
+  if (sessionStart === null) return
+  const ms = Date.now() - sessionStart
+  sessionStart = null
+  if (ms < 60000) return
+  try { localStorage.setItem(LAST_SESSION_KEY, JSON.stringify({ ms, endedAt: Date.now() })) } catch { /* storage unavailable */ }
+  const host = el('home-last-session')
+  if (host) replaceContent(host, renderLastSessionInner())
 }
 
 const playPage: Page = {
@@ -366,6 +405,7 @@ const playPage: Page = {
     updateFactsBar()
     const quick = el('quick-graphics-body')
     if (quick) quick.classList.toggle('playing', isPlaying())
+    trackSession()
     if (!state.process?.active || state.process.kind !== 'shaders') updateShaderDrawer()
   },
 }

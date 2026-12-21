@@ -74,25 +74,37 @@ fn perf_bar(card: &PerfCard, look: Look) -> Picture {
     let low_value = low.map_or("-", |l| l.value.as_str()).to_string();
     let low_dot = low.map_or(DIM, |l| l.dot);
     let low_colour = if low_value == "-" { DIM } else { TEXT };
-    let nr_label = crate::ui_lang::t("神经渲染", "Neural Rendering");
-    let (nr_dot, nr_colour, nr_value) = if card.nr_running {
-        (GREEN, GREEN, crate::ui_lang::t("已启动", "Started"))
-    } else {
-        (DIM, MUTED, crate::ui_lang::t("未启动", "Not started"))
-    };
+    let nr_dot = if card.nr_running { GREEN } else { DIM };
     // Measure each cluster so the strip hugs its content.
+    let hitch = card.lows.get(1);
+    let hitch_label = hitch.map_or(String::new(), |l| l.label.clone());
+    let hitch_value = hitch.map_or(String::new(), |l| l.value.clone());
+    let fps_colour = fps_text.parse::<f32>().map_or(TEXT, |v| {
+        if v >= 55.0 {
+            [0x8f, 0xe0, 0xad]
+        } else if v >= 45.0 {
+            [0xf0, 0xc4, 0x77]
+        } else {
+            [0xff, 0x6b, 0x6b]
+        }
+    });
     let w_brand = tw("VDL-FSR", 0) + 2.0 + tw(brand_mode, 0);
     let mut w_fps = tw("FPS", 2) + 6.0 + tw(fps_text, 3);
     if let Some(g) = gen_text {
-        w_fps += 3.0 + tw(g, 2);
+        w_fps += 4.0 + tw(g, 2);
     }
     let w_ms = tw(ms_label, 0) + 8.0 + tw(ms_text, 0);
+    let w_spark = 66.0;
     let w_low = 10.0 + tw(&low_label, 0) + 8.0 + tw(&low_value, 0);
-    let w_nr = 10.0 + tw(nr_label, 0) + 8.0 + tw(nr_value, 0);
-    let w_ver = tw(&card.version, 0);
+    let w_hitch = if hitch.is_some() {
+        10.0 + tw(&hitch_label, 0) + 8.0 + tw(&hitch_value, 0)
+    } else {
+        0.0
+    };
+    let w_nr = 8.0;
     const PAD: f32 = 14.0;
-    const GAP: f32 = 22.0;
-    let clusters = [w_fps, w_ms, w_low, w_nr, w_ver];
+    const GAP: f32 = 20.0;
+    let clusters = [w_fps, w_ms, w_spark, w_low, w_hitch, w_nr];
     let w = PAD + w_brand + clusters.iter().map(|cw| GAP + cw).sum::<f32>() + PAD;
     let mut c = Canvas::new(w, h, look.scale);
     // Clear frosted glass: no colour tint, just a faint neutral veil over
@@ -122,11 +134,11 @@ fn perf_bar(card: &PerfCard, look: Look) -> Picture {
     let bx = label(&mut c, x, y0, "VDL-FSR", op(TEXT), 0) + 2.0;
     label(&mut c, bx, y0, brand_mode, op(BAR_MUTED), 0);
     let mut x = x + w_brand;
-    // FPS: caption, rate, generated rate in green.
+    // The headline rate: green while smooth, amber near 50, red below.
     x += GAP;
     sep(&mut c, x - GAP / 2.0);
     let mut fx = label(&mut c, x, y2, "FPS", op(BAR_MUTED), 2) + 6.0;
-    fx = label(&mut c, fx, y3, fps_text, op(TEXT), 3) + 3.0;
+    fx = label(&mut c, fx, y3, fps_text, op(fps_colour), 3) + 4.0;
     if let Some(g) = gen_text {
         label(&mut c, fx, y2, g, op(GREEN), 2);
     }
@@ -137,6 +149,24 @@ fn perf_bar(card: &PerfCard, look: Look) -> Picture {
     let mx = label(&mut c, x, y0, ms_label, op(BAR_MUTED), 0) + 8.0;
     label(&mut c, mx, y0, ms_text, op(TEXT), 0);
     x += w_ms;
+    // Recent frames as a sparkline: a spike is a hitch.
+    x += GAP;
+    sep(&mut c, x - GAP / 2.0);
+    {
+        let bars = &card.graph;
+        let sbase = h - 8.0;
+        if !bars.is_empty() {
+            let n = bars.len() as f32;
+            let slot = w_spark / n;
+            let bw = (slot * 0.6).max(1.0);
+            for (i, &(tall, colour)) in bars.iter().enumerate() {
+                let bx = x + i as f32 * slot;
+                let bh = (f32::from(tall) / 255.0 * (sbase - 8.0)).max(1.0);
+                c.rect(bx, sbase - bh, (bx + bw).min(x + w_spark), sbase, op(colour));
+            }
+        }
+    }
+    x += w_spark;
     // 1% low with its dot.
     x += GAP;
     sep(&mut c, x - GAP / 2.0);
@@ -146,18 +176,20 @@ fn perf_bar(card: &PerfCard, look: Look) -> Picture {
     let lx = label(&mut c, x + 10.0, y0, &low_label, op(BAR_MUTED), 0) + 8.0;
     label(&mut c, lx, y0, &low_value, op(low_text_colour), 0);
     x += w_low;
-    // Neural Rendering status.
+    // Hitch count.
+    if hitch.is_some() {
+        x += GAP;
+        sep(&mut c, x - GAP / 2.0);
+        c.circle(x + 2.0, h / 2.0, 2.1, op([0xff, 0x33, 0x41]));
+        let hx = label(&mut c, x + 10.0, y0, &hitch_label, op(BAR_MUTED), 0) + 8.0;
+        label(&mut c, hx, y0, &hitch_value, op(TEXT), 0);
+        x += w_hitch;
+    }
+    // Neural Rendering: one dot, lit while it runs.
     x += GAP;
     sep(&mut c, x - GAP / 2.0);
     c.circle(x + 2.0, h / 2.0, 2.8, rgba([0, 0, 0], 0.5));
     c.circle(x + 2.0, h / 2.0, 2.1, op(nr_dot));
-    let nx = label(&mut c, x + 10.0, y0, nr_label, op(BAR_MUTED), 0) + 8.0;
-    label(&mut c, nx, y0, nr_value, op(nr_colour), 0);
-    x += w_nr;
-    // Version at the right end.
-    x += GAP;
-    sep(&mut c, x - GAP / 2.0);
-    label(&mut c, x, y0, &card.version, op(BAR_DIM), 0);
     c.into_picture()
 }
 
@@ -270,7 +302,7 @@ fn full_layout(card: &PerfCard) -> FullLayout {
         y += FULL_ROW_H;
     }
     let pools_y0 = y;
-    y += card.pools.len() as f32 * FULL_POOL_H;
+    y += card.pools.len().div_ceil(2) as f32 * FULL_POOL_H;
     let shared_y = y;
     if card.shared.is_some() {
         y += FULL_ROW_H;
@@ -377,6 +409,14 @@ fn perf_full(card: &PerfCard, look: Look) -> Picture {
             let bottom = colour;
             c.rect_vgrad(x, y0, x + bar_w, py1, op(top), op(bottom));
         }
+        // Mean frame time, so a steady run reads as a line instead of a wall.
+        let mean = bars.iter().map(|&(tall, _)| f32::from(tall)).sum::<f32>() / n;
+        let ay = (py1 - mean / 255.0 * (ph - 2.0)).round();
+        let mut dx = px0;
+        while dx < px1 {
+            c.rect(dx, ay, (dx + 5.0).min(px1), ay + 1.0, rgba(WHITE, 0.32));
+            dx += 9.0;
+        }
     }
     // Low-frame statistics: three columns in one card.
     let ly = layout.lows_y;
@@ -430,11 +470,25 @@ fn perf_full(card: &PerfCard, look: Look) -> Picture {
         let (tx0, tx1) = (20.0, w - 20.0);
         let (ty0, ty1) = (y + 20.0, y + 25.0);
         c.round_rect(tx0, ty0, tx1, ty1, 2.5, rgba(WHITE, 0.10));
-        let frac = vram.percent.clamp(0.0, 1.0);
-        let colour = if vram.over { AMBER } else { RED };
-        if frac > 0.0 {
-            let end = (tx0 + frac * (tx1 - tx0)).max(tx0 + 4.0);
-            c.round_rect_hgrad(tx0, ty0, end, ty1, 2.5, op(colour), op(super::blend(colour, WHITE, 0.22)));
+        // One stacked bar: each pool keeps its own colour, so the split is
+        // readable without reading six rows of numbers.
+        let mut cursor = tx0;
+        for pool in &card.pools {
+            let seg = pool.share.clamp(0.0, 1.0) * (tx1 - tx0);
+            if seg < 0.5 {
+                continue;
+            }
+            let end = (cursor + seg).min(tx1);
+            c.rect(cursor, ty0, end, ty1, op(pool.colour));
+            cursor = end;
+        }
+        if cursor <= tx0 {
+            let frac = vram.percent.clamp(0.0, 1.0);
+            let colour = if vram.over { AMBER } else { RED };
+            if frac > 0.0 {
+                let end = (tx0 + frac * (tx1 - tx0)).max(tx0 + 4.0);
+                c.round_rect_hgrad(tx0, ty0, end, ty1, 2.5, op(colour), op(super::blend(colour, WHITE, 0.22)));
+            }
         }
         c.text(20.0, y + 29.0, &vram.used_label, op(DIM), 2);
         c.text_right(w - 16.0, y + 29.0, &vram.target_label, op(DIM), 2, 200.0);
@@ -444,19 +498,24 @@ fn perf_full(card: &PerfCard, look: Look) -> Picture {
         c.text(20.0, y + 2.0, crate::ui_lang::t("DXGI 预算", "DXGI budget"), op(MUTED), 0);
         c.text_right(w - 16.0, y + 2.0, budget, op(TEXT), 0, 240.0);
     }
+    // Pools in two columns: six rows become three and the card gets shorter.
+    let col_gap = 14.0;
+    let col_w = (w - 40.0 - col_gap) / 2.0;
     for (i, pool) in card.pools.iter().enumerate() {
-        let y = layout.pools_y0 + i as f32 * FULL_POOL_H;
-        c.circle(24.0, y + 9.0, 3.0, op(pool.colour));
-        c.text(32.0, y, &pool.name, op(MUTED), 0);
-        let (tx0, tx1) = (124.0, w - 116.0);
+        let (col, row) = (i % 2, i / 2);
+        let x0 = 20.0 + col as f32 * (col_w + col_gap);
+        let y = layout.pools_y0 + row as f32 * FULL_POOL_H;
+        c.circle(x0 + 4.0, y + 9.0, 3.0, op(pool.colour));
+        c.text(x0 + 12.0, y, &pool.name, op(MUTED), 0);
+        let (tx0, tx1) = (x0 + 104.0, x0 + col_w - 58.0);
         let (ty0, ty1) = (y + 8.0, y + 11.0);
         c.round_rect(tx0, ty0, tx1, ty1, 1.5, rgba(WHITE, 0.10));
         let frac = pool.share.clamp(0.0, 1.0);
-        if frac > 0.0 {
+        if frac > 0.0 && tx1 > tx0 {
             let end = (tx0 + frac * (tx1 - tx0)).max(tx0 + 3.0);
             c.round_rect(tx0, ty0, end, ty1, 1.5, op(pool.colour));
         }
-        c.text_right(w - 16.0, y + 1.0, &pool.value, op(TEXT), 0, 330.0);
+        c.text_right(x0 + col_w, y + 1.0, &pool.value, op(TEXT), 0, 120.0);
     }
     if let Some(shared) = &card.shared {
         let y = layout.shared_y;
@@ -495,7 +554,7 @@ fn section_head(c: &mut Canvas, x: f32, y: f32, title: &str) {
 // The frosted settings console (F10).
 
 pub(crate) const MENU_W: f32 = 1000.0;
-pub(crate) const MENU_H: f32 = 648.0;
+pub(crate) const MENU_H: f32 = 560.0;
 const RAIL_W: f32 = 232.0;
 const CONTENT_X: f32 = 266.0;
 const CONTENT_R: f32 = 966.0;
@@ -506,7 +565,9 @@ const VALUE_X: f32 = 626.0;
 const SLIDER_X0: f32 = 690.0;
 const SLIDER_X1: f32 = 850.0;
 const SLIDER_RESET_X: f32 = 858.0;
-const KEYBAR_Y: f32 = 606.0;
+const HINT_Y: f32 = 424.0;
+const HINT_H: f32 = 28.0;
+const KEYBAR_Y: f32 = 518.0;
 
 /// The slider's synthetic grid columns, matching `larp-hle`'s FOV slider
 /// (`START`, `END` and the reset label's start `WHEN_AT`).
@@ -576,7 +637,7 @@ pub(crate) fn raster_menu(view: &MenuView, look: Look) -> Picture {
     c.text(30.0, 29.0, ">", op(WHITE), 3);
     c.rect(38.0, 46.0, 50.0, 48.5, op(WHITE));
     c.text(66.0, 20.0, "VDL-FSR", op(TEXT), 3);
-    c.text(66.0, 44.0, "AMD UI · 0.5.0p4", op(DIM), 2);
+    c.text(66.0, 44.0, "AMD UI · 0.5.0p5", op(DIM), 2);
     // GAME badge and caption.
     let game = "GAME";
     let gw = Canvas::text_width(game, 2) + 12.0;
@@ -607,12 +668,6 @@ pub(crate) fn raster_menu(view: &MenuView, look: Look) -> Picture {
             100.0,
         );
     }
-    // Rail footer: the current page and the total number of settings.
-    c.rect(20.0, 530.0, RAIL_W - 20.0, 531.0, rgba(WHITE, 0.08));
-    c.text(24.0, 544.0, crate::ui_lang::t("当前页面", "Current page"), op(MUTED), 2);
-    c.text_right(RAIL_W - 20.0, 540.0, &view.page_title, op(TEXT), 0, 120.0);
-    c.text(24.0, 568.0, crate::ui_lang::t("设置总数", "Settings"), op(MUTED), 2);
-    c.text_right(RAIL_W - 20.0, 564.0, &view.total_settings, op(TEXT), 0, 120.0);
     // Header.
     c.round_rect(CONTENT_X, 22.0, CONTENT_X + 4.0, 48.0, 1.5, op(RED));
     c.text(CONTENT_X + 18.0, 20.0, &view.page_title, op(TEXT), 4);
@@ -639,60 +694,40 @@ pub(crate) fn raster_menu(view: &MenuView, look: Look) -> Picture {
     for (i, row) in view.rows.iter().take(VISIBLE_ROWS).enumerate() {
         draw_row(&mut c, row, ROWS_Y + i as f32 * ROW_H);
     }
-    // About card.
-    let about_y = ROWS_Y + VISIBLE_ROWS as f32 * ROW_H + 12.0;
-    let lines: Vec<&String> = view.about.iter().take(3).collect();
-    let lc = lines.len().max(1) as f32;
-    let card_h = 40.0 + lc * 18.0;
-    let (cx0, cx1) = (CONTENT_X - 8.0, CONTENT_R + 6.0);
-    c.round_rect(cx0, about_y, cx1, about_y + card_h, 5.0, rgba([0, 0, 0], 0.22));
-    c.stroke_round_rect(cx0, about_y, cx1, about_y + card_h, 5.0, 1.0, rgba(WHITE, 0.10));
-    c.round_rect(cx0, about_y + 1.0, cx0 + 3.0, about_y + card_h - 1.0, 1.5, op(RED));
-    c.text(CONTENT_X + 8.0, about_y + 12.0, crate::ui_lang::t("提示", "About"), op(TEXT), 0);
-    for (i, line) in lines.iter().enumerate() {
+    // The selected row's one-line hint, with its name ahead of the text.
+    let (hx0, hx1) = (CONTENT_X - 8.0, CONTENT_R + 6.0);
+    c.round_rect(hx0, HINT_Y, hx1, HINT_Y + HINT_H, 5.0, rgba([0, 0, 0], 0.22));
+    c.stroke_round_rect(hx0, HINT_Y, hx1, HINT_Y + HINT_H, 5.0, 1.0, rgba(WHITE, 0.10));
+    c.round_rect(hx0, HINT_Y + 1.0, hx0 + 3.0, HINT_Y + HINT_H - 1.0, 1.5, op(RED));
+    let text_y = HINT_Y + 7.0;
+    let mut x = c.text(hx0 + 14.0, text_y, &view.about_lead, op(TEXT), 0) + 6.0;
+    if let Some(line) = view.about.first() {
+        x = c.text(x, text_y, "·", op(DIM), 0) + 8.0;
         c.rich_text(
-            CONTENT_X + 8.0,
-            about_y + 34.0 + i as f32 * 18.0,
+            x,
+            text_y,
             line,
             op(BODY),
             0,
-            cx1 - 8.0,
+            hx1 - 10.0,
             rgba(WHITE, 0.10),
             rgba(WHITE, 0.28),
             op(TEXT),
         );
     }
-    let about_bottom = about_y + card_h;
-    // Effect line: heading with the accent bar, status dot and detail.
-    let ey = about_bottom + 14.0;
-    let (ex0, ex1) = (CONTENT_X - 8.0, CONTENT_R + 6.0);
-    c.round_rect(ex0, ey + 1.0, ex0 + 4.0, ey + 15.0, 1.5, op(RED));
-    let mut x = c.text(ex0 + 16.0, ey, &view.effect_title, op(TEXT), 0) + 12.0;
-    let tone_rgb = tone_colour(view.effect_tone);
-    if !view.effect_status.is_empty() {
-        c.circle(x + 2.5, ey + 9.0, 2.1, op(tone_rgb));
-        x = c.text(x + 9.0, ey, &view.effect_status, op(tone_rgb), 0) + 12.0;
-    }
-    let detail_w = Canvas::text_width(&view.effect_detail, 0);
-    let mut detail_y = None;
-    if !view.effect_detail.is_empty() {
-        if x + detail_w <= ex1 - 4.0 {
-            c.text(x, ey, &view.effect_detail, op(MUTED), 0);
-        } else {
-            detail_y = Some(ey + 20.0);
-        }
-    }
-    if let Some(dy) = detail_y {
-        c.text_clipped(ex0 + 16.0, dy, &view.effect_detail, op(MUTED), 0, ex1 - 4.0);
-    }
-    // Status line.
-    let sy = 573.0;
+    // What the dots at the right edge of each row mean, in the rail's foot.
+    c.rect(20.0, 440.0, RAIL_W - 20.0, 441.0, rgba(WHITE, 0.08));
+    c.circle(27.0, 455.0, 3.0, op(GREEN));
+    c.text(36.0, 450.0, crate::ui_lang::t("绿色=即时", "green = at once"), op(MUTED), 0);
+    c.circle(27.0, 477.0, 3.0, op(AMBER));
+    c.text(36.0, 472.0, crate::ui_lang::t("黄色=需重启", "amber = next start"), op(MUTED), 0);
+    // A note under the hint (a failed save, a key being waited for).
     if !view.status.is_empty() {
+        let sy = HINT_Y + HINT_H + 12.0;
         let status_rgb = tone_colour(view.status_tone);
-        c.circle(ex0 + 3.0, sy + 9.0, 2.1, op(status_rgb));
-        c.text_clipped(ex0 + 11.0, sy, &view.status, op(status_rgb), 0, CONTENT_R - 150.0);
+        c.circle(CONTENT_X + 3.0, sy + 5.0, 2.1, op(status_rgb));
+        c.text_clipped(CONTENT_X + 11.0, sy, &view.status, op(status_rgb), 0, CONTENT_R);
     }
-    c.text_right(CONTENT_R, sy, &view.status_right, op(DIM), 0, 620.0);
     // Bottom key bar.
     c.round_rect4(0.0, KEYBAR_Y, MENU_W, MENU_H, 0.0, 0.0, 10.0, 10.0, rgba([0, 0, 0], 0.18));
     c.rect(1.0, KEYBAR_Y, MENU_W - 1.0, KEYBAR_Y + 1.0, rgba(WHITE, 0.10));
@@ -711,16 +746,16 @@ pub(crate) fn raster_menu(view: &MenuView, look: Look) -> Picture {
         if x + kw + cap_gap + Canvas::text_width(label, 0) > CONTENT_R - 120.0 {
             break;
         }
-        c.round_rect(x, 617.0, x + kw, 637.0, 4.0, rgba(WHITE, 0.07));
-        c.stroke_round_rect(x, 617.0, x + kw, 637.0, 4.0, 1.0, rgba(WHITE, 0.20));
-        c.text(x + pad * 0.5, 618.0, key, op(TEXT), 0);
+        c.round_rect(x, KEYBAR_Y + 11.0, x + kw, KEYBAR_Y + 31.0, 4.0, rgba(WHITE, 0.07));
+        c.stroke_round_rect(x, KEYBAR_Y + 11.0, x + kw, KEYBAR_Y + 31.0, 4.0, 1.0, rgba(WHITE, 0.20));
+        c.text(x + pad * 0.5, KEYBAR_Y + 12.0, key, op(TEXT), 0);
         x += kw + cap_gap;
-        c.text(x, 618.0, label, op(MUTED), 0);
+        c.text(x, KEYBAR_Y + 12.0, label, op(MUTED), 0);
         x += Canvas::text_width(label, 0) + group_gap;
     }
     c.text_right(
         MENU_W - 28.0,
-        618.0,
+        KEYBAR_Y + 12.0,
         &format!("VDL-FSR · {}", view.version),
         op(DIM),
         0,
@@ -743,6 +778,10 @@ pub(crate) fn raster_menu(view: &MenuView, look: Look) -> Picture {
 
 /// Draws one setting row at logical y.
 fn draw_row(c: &mut Canvas, row: &MenuRow, y: f32) {
+    if row.group {
+        c.text(CONTENT_X + 16.0, y + 12.0, &row.label, op(DIM), 0);
+        return;
+    }
     if row.label.is_empty() && row.value.is_empty() {
         return;
     }
@@ -791,12 +830,23 @@ fn draw_row(c: &mut Canvas, row: &MenuRow, y: f32) {
         c.text_clipped(VALUE_X, y + 7.0, &row.value, op(row_text), 0, CONTENT_R - 78.0);
     }
     if let Some((text, tone)) = &row.badge {
-        let (fg, bg, border) = badge_colours(*tone);
-        let bw = Canvas::text_width(text, 0) + 20.0;
-        let bx = CONTENT_R - bw;
-        c.round_rect(bx, y + 6.0, bx + bw, y + 26.0, 3.0, bg);
-        c.stroke_round_rect(bx, y + 6.0, bx + bw, y + 26.0, 3.0, 1.0, border);
-        c.text(bx + 10.0, y + 7.0, text, op(fg), 0);
+        if text.is_empty() {
+            // At once or at the next start: one dot, as the legend says.
+            let dot = match tone {
+                Tone::Now | Tone::Value => GREEN,
+                Tone::Later | Tone::Fixed => AMBER,
+                Tone::Dim | Tone::Text | Tone::Heading => DIM,
+                Tone::Rgb(c) => *c,
+            };
+            c.circle(CONTENT_R - 6.0, y + 16.0, 3.0, op(dot));
+        } else {
+            let (fg, bg, border) = badge_colours(*tone);
+            let bw = Canvas::text_width(text, 0) + 20.0;
+            let bx = CONTENT_R - bw;
+            c.round_rect(bx, y + 6.0, bx + bw, y + 26.0, 3.0, bg);
+            c.stroke_round_rect(bx, y + 6.0, bx + bw, y + 26.0, 3.0, 1.0, border);
+            c.text(bx + 10.0, y + 7.0, text, op(fg), 0);
+        }
     }
 }
 

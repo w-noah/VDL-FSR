@@ -1616,7 +1616,7 @@ fn progress_panel(made: u64, of: u64) -> crate::overlay::ProgressCard {
         count,
         progress,
         pressure: None,
-        version: "0.5.0p4".into(),
+        version: "0.5.0p5".into(),
     }
 }
 

@@ -9,6 +9,7 @@ import { state } from '../state'
 import type { LaunchOptions, SettingsTab } from '../types'
 import { esc } from '../ui'
 import { type Page, views } from '../views'
+import { renderKeybindsPage } from './settings/keybinds'
 import { renderSection } from './settings/rows'
 import { settingsSections } from './settings/sections'
 import { changedSettings } from './settings/defaults'
@@ -138,7 +139,7 @@ export function syncSettingsCounts(): void {
 
 function decorateRow(row: HTMLElement, key: string): void {
   const cell = row.querySelector<HTMLElement>('.setting-control-cell')
-  if (!cell || ['desktopShortcut', 'version', 'importSaves', 'nrEnabled'].includes(key)) return
+  if (!cell || ['desktopShortcut', 'version', 'importSaves', 'nrEnabled', 'bindings'].includes(key)) return
   const existing = cell.querySelector<HTMLButtonElement>('.revert-btn')
   if (existing) {
     if (key !== 'frame_generator' || !state.hardwarePending) existing.disabled = false
@@ -153,6 +154,20 @@ function decorateRow(row: HTMLElement, key: string): void {
 function drawSettingsTabContent(): void {
   const host = el('settings-content')
   if (!host) return
+  if (state.keybindsOpen) {
+    // The keybinds subpage replaces the section list but keeps the tools and
+    // category strip so the player can leave without losing the tab.
+    host.setAttribute('role', 'region')
+    host.setAttribute('aria-label', t('Keybinds'))
+    const wasEditing = host.contains(document.activeElement)
+    replaceContent(host, renderKeybindsPage())
+    if (wasEditing && document.activeElement === document.body) {
+      el('keybinds-back')?.focus({ preventScroll: true })
+    }
+    syncSettingsCounts()
+    updateSyncPill()
+    return
+  }
   const filtering = state.changedOnly
   const sections = settingsSections(state.definitions.values())
   const changed = state.changedOnly ? changedSettings(sections) : undefined
@@ -204,7 +219,9 @@ function drawSettingsTabContent(): void {
 
 export function selectSettingsSection(section: SettingsTab, selectTab: (tab: 'Settings') => void, path?: string): void {
   state.changedOnly = false
-  state.settingsTab = path ? 'folders' : section
+  state.keybindsOpen = false
+  state.capturingBind = null
+  state.settingsTab = path ? 'game' : section
   if (state.tab === 'Settings') drawSettingsTabContent()
   else selectTab('Settings')
   const canvas = el('canvas')

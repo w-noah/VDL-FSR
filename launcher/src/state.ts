@@ -3,6 +3,7 @@ import type { CurrentSaves, SaveBackup } from './api/saves'
 import { type ModList } from './mods'
 import { ShaderStats } from './shaderStats'
 import {
+  type Bindings,
   type Bootstrap,
   type Config,
   type Definition,
@@ -35,6 +36,9 @@ class LauncherState {
   process: DiagnosticStatus | undefined
   starting = false
   stopping = false
+  launchStartedAt: number | null = null
+  launchRunningAt: number | null = null
+  launchSeenActive = false
   runtimeBusy = false
   runtimeLoading = false
   runtimeProgress: RuntimeProgress | undefined
@@ -96,6 +100,17 @@ class LauncherState {
   savesExtra: string | null = null
   saveSourcesRequest = 0
   saveSourcesNotice: LauncherState['notice']
+  bindingsState: Bindings | undefined
+  bindingsSource: { path: string; digest: string | null } | undefined
+  bindingsError: string | undefined
+  bindingsLoading = false
+  bindingsRevision = 0
+  bindingsQueue: Promise<void> = Promise.resolve()
+  bindingsSaveTimer: number | undefined
+  capturingBind: { action: string; index: number | null } | null = null
+  capturedButton: number | null = null
+  keybindsOpen = false
+  lookKeysOpen = false
 }
 
 const state = new LauncherState()

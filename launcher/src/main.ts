@@ -1,5 +1,6 @@
 import type { DiagnosticLogLine, DiagnosticStatus } from './api/diagnostics'
 import { listenForProcessStatus } from './api/launcherShell'
+import { finishBootSplash, setBootPhase } from './bootSplash'
 import { fovSetting, percentageKeys, titleSwitchOff } from './controls'
 import { setNotice } from './feedback'
 import { setLanguage } from './i18n'
@@ -31,6 +32,11 @@ import {
   refreshRuntimes,
   runRuntimeAction,
 } from './pages/system'
+import {
+  handleBindingChange, handleBindingClick, handleBindingKeydown, handleBindingMousedown,
+  handleBindingRange, handleBindingToggle, handleBindingWheel, refreshBindings,
+  suppressCapturedButton,
+} from './pages/settings/keybinds'
 import { changePath, pickPath, refreshReady } from './paths'
 import { refreshNrState, setNrEnabled } from './nr'
 import { refreshSettings, saveConfig, saveTitleSetting, applyConsoleProfile } from './persistence'
@@ -80,6 +86,7 @@ function wireEvents(): void {
     }
 
     try {
+      if (handleBindingClick(button)) return
       if (button.dataset.uiScale) {
         writeUiScale(button.dataset.uiScale)
         for (const b of document.querySelectorAll<HTMLButtonElement>('[data-ui-scale]')) {
@@ -167,6 +174,7 @@ function wireEvents(): void {
 
   app.addEventListener('change', event => {
     const target = event.target as HTMLInputElement | HTMLSelectElement
+    if (handleBindingChange(target)) return
     if (target.dataset.mod && target instanceof HTMLInputElement) {
       const action: ModChange = JSON.parse(decodeURIComponent(target.dataset.mod))
       const checked = target.checked
@@ -210,6 +218,7 @@ function wireEvents(): void {
   app.addEventListener('input', event => {
     const target = event.target as HTMLInputElement
 
+    if (handleBindingRange(target)) return
     if (target.dataset.path === 'cacheDir') {
       state.cacheEdit = { value: target.value }
     } else if (target.dataset.slider) {
@@ -236,6 +245,7 @@ function wireEvents(): void {
   document.addEventListener(
     'keydown',
     event => {
+      if (handleBindingKeydown(event)) return
       if (event.target instanceof Element && event.target.closest('dialog')) return
       if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
       const current = event.target
@@ -252,6 +262,36 @@ function wireEvents(): void {
       }
     },
     true,
+  )
+
+  app.addEventListener(
+    'toggle',
+    event => handleBindingToggle(event.target as HTMLElement),
+    true,
+  )
+
+  document.addEventListener(
+    'mousedown',
+    event => {
+      handleBindingMousedown(event)
+    },
+    true,
+  )
+
+  // Capture completes on mousedown. Its follow-up events must not activate
+  // whichever control appears under the pointer after the row is redrawn.
+  for (const type of ['click', 'auxclick', 'contextmenu'] as const) {
+    document.addEventListener(type, event => {
+      suppressCapturedButton(type, event)
+    }, true)
+  }
+
+  document.addEventListener(
+    'wheel',
+    event => {
+      handleBindingWheel(event)
+    },
+    { capture: true, passive: false },
   )
 
   window.addEventListener('focus', () => {
@@ -286,6 +326,18 @@ function wireEvents(): void {
 function handleProcessStatus(payload: DiagnosticStatus): void {
   const wasActive = !!state.process?.active
   state.process = payload
+  if (state.launchStartedAt != null) {
+    if (payload.active) {
+      state.launchSeenActive = true
+      if (payload.kind === 'play' && payload.message === 'Game running' && state.launchRunningAt == null) {
+        state.launchRunningAt = Date.now()
+      }
+    } else {
+      state.launchStartedAt = null
+      state.launchRunningAt = null
+      state.launchSeenActive = false
+    }
+  }
   if (state.tab === 'Mods' && wasActive !== state.process.active) renderPane()
   if (state.process.active && !wasActive) {
     resetLiveMetrics(state.process.kind)
@@ -328,12 +380,14 @@ async function syncNrState(): Promise<void> {
 }
 
 async function main(): Promise<void> {
+  setBootPhase(0)
   // Quick play can already be running or finishing as the UI opens.
   const deliverStartupStatus = await listenForProcessStatus(handleProcessStatus)
   state.boot = await invoke<Bootstrap>('bootstrap')
   state.config = state.boot.config
   state.config.rememberWindowState ??= true
   await setLanguage(state.config.language, state.boot.systemLanguage).catch(() => setLanguage('en', null))
+  setBootPhase(1)
   mountShell()
   state.definitions = new Map(state.boot.definitions.map(def => [def.key, def]))
 
@@ -350,6 +404,7 @@ async function main(): Promise<void> {
   ])
 
   await refreshNrState()
+  setBootPhase(2)
   wireEvents()
   renderPane()
   void syncWindowMaxState()
@@ -358,6 +413,7 @@ async function main(): Promise<void> {
     void syncWindowMaxState()
     void applyUiScale()
   })
+  finishBootSplash()
 
   if (state.boot.notice) {
     setNotice(state.boot.notice + '\n' + state.boot.configPath, true)
@@ -370,6 +426,7 @@ async function main(): Promise<void> {
     if (state.config.paths.larpExe) void refreshRuntimes(false)
   })
   void refreshSettings()
+  void refreshBindings()
 
   void detectHardware().catch(error => setNotice(error, true))
 }

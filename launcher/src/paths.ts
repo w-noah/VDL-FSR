@@ -56,7 +56,7 @@ async function refreshReady(): Promise<void> {
     views.updateChrome()
   } else {
     if (state.tab === 'Settings' && state.settingsTab === 'advanced') drawSettingsTabContent()
-    if (state.tab === 'Settings' && (state.settingsTab === 'folders' || state.changedOnly)) {
+    if (state.tab === 'Settings' && (state.settingsTab === 'game' || state.changedOnly)) {
       syncPathRows()
     }
     views.updateChrome()

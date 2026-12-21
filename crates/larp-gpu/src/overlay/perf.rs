@@ -753,21 +753,58 @@ mod sampler {
             let longest = self.times.iter().copied().fold(0.0f32, f32::max);
             let full = Size::of(self.toggles) == Size::Full;
             let nr_running = super::nr_running();
+            // With frame generation on, the headline is the rate the player
+            // actually sees; the base rate moves into a trailing note.
             let (fps, generated, frame_ms) = if n > 0 {
-                (
-                    Some(format!("{:.0}", n as f32 * 1000.0 / sum)),
-                    shown.map(|shown| format!("({shown:.0})")),
-                    Some(format!("{:.1} ms", sum / n as f32)),
-                )
+                let base = n as f32 * 1000.0 / sum;
+                match shown {
+                    Some(shown) => (
+                        Some(format!("{shown:.0}")),
+                        Some(if crate::ui_lang::in_english() {
+                            format!("(base {base:.0})")
+                        } else {
+                            format!("(基础 {base:.0})")
+                        }),
+                        Some(format!("{:.1} ms", 1000.0 / shown)),
+                    ),
+                    None => (
+                        Some(format!("{base:.0}")),
+                        None,
+                        Some(format!("{:.1} ms", sum / n as f32)),
+                    ),
+                }
             } else {
                 (Some("-".to_string()), None, None)
             };
             let lows_all = super::frame_lows(self.minute.iter().copied());
             if !full {
+                let mut sorted: Vec<f32> = self.times.iter().copied().collect();
+                sorted.sort_by(f32::total_cmp);
+                let median = sorted.get(sorted.len() / 2).copied().unwrap_or(0.0);
+                let top = longest.max(1000.0 / 30.0);
+                let graph: Vec<(u8, [u8; 3])> = self
+                    .times
+                    .iter()
+                    .map(|&ms| {
+                        let colour = if ms > 1.5 * median {
+                            [0xff, 0x33, 0x41]
+                        } else {
+                            [0xe1, 0x1b, 0x2d]
+                        };
+                        ((ms / top * 255.0).clamp(0.0, 255.0) as u8, colour)
+                    })
+                    .collect();
+                let rate_only = |ms: f32| {
+                    rate_and_time(ms)
+                        .split(" · ")
+                        .next()
+                        .unwrap_or("-")
+                        .to_string()
+                };
                 let low = match lows_all {
                     Some([one, _, _]) => LowStat {
                         label: crate::ui_lang::t("1% 低帧", "1% low").into(),
-                        value: rate_and_time(one),
+                        value: rate_only(one),
                         dot: [0x74, 0x7a, 0x84],
                     },
                     None => LowStat {
@@ -776,15 +813,21 @@ mod sampler {
                         dot: [0x74, 0x7a, 0x84],
                     },
                 };
+                let hitches = self.times.iter().filter(|&&ms| ms > 100.0).count();
+                let hitch = LowStat {
+                    label: crate::ui_lang::t("卡顿", "Hitches").into(),
+                    value: hitches.to_string(),
+                    dot: [0xff, 0x33, 0x41],
+                };
                 return PerfCard {
                     full: false,
-                    version: "0.5.0p4".into(),
+                    version: "0.5.0p5".into(),
                     fps,
                     generated,
                     frame_ms,
                     render: None,
-                    graph: Vec::new(),
-                    lows: vec![low],
+                    graph,
+                    lows: vec![low, hitch],
                     device: Vec::new(),
                     process: None,
                     vram: None,
@@ -827,16 +870,39 @@ mod sampler {
                 value: value.map_or_else(|| "-".to_string(), rate_and_time),
                 dot,
             };
-            let (one, tenth, slowest) = match lows_all {
+            let (one, tenth, _slowest) = match lows_all {
                 Some([one, tenth, slowest]) => (Some(one), Some(tenth), Some(slowest)),
                 None => (None, None, None),
+            };
+            // The third cell counts hitches instead of repeating the slowest
+            // frame, which carries exactly the same figure as the 0.1% low.
+            let hitches = self.times.iter().filter(|&&ms| ms > 100.0).count();
+            let hitch_value = if crate::ui_lang::in_english() {
+                format!("{hitches} · >100 ms")
+            } else {
+                format!("{hitches} 次 · >100 ms")
             };
             let lows = vec![
                 low_stat(crate::ui_lang::t("1% 低帧", "1% low"), one, [0xe2, 0xa5, 0x2d]),
                 low_stat(crate::ui_lang::t("0.1% 低帧", "0.1% low"), tenth, [0xff, 0x5a, 0x5f]),
-                low_stat(crate::ui_lang::t("最长帧", "Longest frame"), slowest, [0xff, 0x33, 0x41]),
+                LowStat {
+                    label: crate::ui_lang::t("卡顿", "Hitches").into(),
+                    value: hitch_value,
+                    dot: [0xff, 0x33, 0x41],
+                },
             ];
             // The card's last second, from the frame line.
+            // Occupancy colours: green while there is headroom, amber near the
+            // limit, red when the part is the bottleneck.
+            let load_colour = |pct: f32| {
+                if pct >= 85.0 {
+                    [0xff, 0x33, 0x41]
+                } else if pct >= 60.0 {
+                    [0xe2, 0xa5, 0x2d]
+                } else {
+                    [0x31, 0xd0, 0x7a]
+                }
+            };
             let [busy, copied] = [&BUSY, &COPIED].map(|v| f32::from_bits(v.load(Ordering::Relaxed)));
             let mut device = Vec::new();
             if !busy.is_nan() {
@@ -848,7 +914,7 @@ mod sampler {
                 device.push(DeviceRow {
                     label: crate::ui_lang::t("显卡", "GPU").into(),
                     value,
-                    bar: Some(((busy / 100.0).clamp(0.0, 1.0), [0xe1, 0x1b, 0x2d])),
+                    bar: Some(((busy / 100.0).clamp(0.0, 1.0), load_colour(busy))),
                     amber: false,
                 });
             } else {
@@ -868,12 +934,10 @@ mod sampler {
                 } else {
                     format!("{own:.0}% · 整机 {pc:.0}%")
                 };
-                let red = [0xe1, 0x1b, 0x2d];
-                let amber_rgb = [0xe2, 0xa5, 0x2d];
                 device.push(DeviceRow {
                     label: crate::ui_lang::t("处理器", "CPU").into(),
                     value,
-                    bar: Some(((own / 100.0).clamp(0.0, 1.0), if amber { amber_rgb } else { red })),
+                    bar: Some(((own / 100.0).clamp(0.0, 1.0), load_colour(own))),
                     amber,
                 });
                 if let Some(busiest) = busiest {
@@ -881,7 +945,7 @@ mod sampler {
                     device.push(DeviceRow {
                         label: crate::ui_lang::t("最忙线程", "Busiest thread").into(),
                         value: format!("{busiest:.0}%"),
-                        bar: Some(((busiest / 100.0).clamp(0.0, 1.0), if amber { amber_rgb } else { red })),
+                        bar: Some(((busiest / 100.0).clamp(0.0, 1.0), load_colour(busiest))),
                         amber,
                     });
                 } else {
@@ -962,7 +1026,7 @@ mod sampler {
             }
             PerfCard {
                 full: true,
-                version: "0.5.0p4".into(),
+                version: "0.5.0p5".into(),
                 fps,
                 generated,
                 frame_ms,

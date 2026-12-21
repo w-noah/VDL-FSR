@@ -178,7 +178,7 @@ async function refreshSettings(report = false): Promise<void> {
     state.values = snapshot
     if (changed) {
       if (state.tab === 'Play') views.updateQuickGraphics()
-      else if (state.tab === 'Settings' && (state.changedOnly || state.settingsTab !== 'folders')) views.refreshSettingsViewPreservingFocus()
+      else if (state.tab === 'Settings' && (state.changedOnly || state.settingsTab !== 'game')) views.refreshSettingsViewPreservingFocus()
     }
     if (report) setNotice(t('Reloaded settings.ini from disk.'))
   } catch (error) {

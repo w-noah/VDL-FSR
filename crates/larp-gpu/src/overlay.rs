@@ -138,7 +138,10 @@ pub struct MenuRow {
     pub editing: bool,
     /// Drawn dimmed and non-interactive (feature unavailable for this run).
     pub disabled: bool,
-    /// The tinted badge at the right edge (text, tone).
+    /// A group heading: a dim label over a hairline, never selected.
+    pub group: bool,
+    /// The tinted badge at the right edge (text, tone); an empty text makes
+    /// it the small status dot only.
     pub badge: Option<(String, Tone)>,
     pub slider: Option<MenuSlider>,
 }
@@ -156,28 +159,25 @@ pub struct MenuNav {
 pub struct MenuView {
     pub page_title: String,
     pub page_subtitle: String,
-    /// The selected setting's number and the page's total ("01", "26").
+    /// The page shown within the section ("第 1 页", "Page 1").
     pub page_position: String,
+    /// How many pages the section has.
     pub page_total: String,
-    /// How far through the list the cursor is, 0..=1.
+    /// How far through the section the page is, 0..=1.
     pub progress: f32,
     pub nav: Vec<MenuNav>,
     pub active_page: usize,
     pub rows: Vec<MenuRow>,
-    /// The selected setting's description, already wrapped into lines
-    /// (`{...}` marks an inline keycap).
+    /// The selected setting's name, drawn ahead of its description.
+    pub about_lead: String,
+    /// The selected setting's description (`{...}` marks an inline keycap).
     pub about: Vec<String>,
-    pub effect_title: String,
-    pub effect_status: String,
-    pub effect_tone: Tone,
-    pub effect_detail: String,
+    /// A note under the description (a failed save, waiting for a key).
     pub status: String,
     pub status_tone: Tone,
-    pub status_right: String,
     /// `(key, label)` pairs of the bottom key bar.
     pub keys: Vec<(String, String)>,
     pub version: String,
-    pub total_settings: String,
     /// `(first shown, total)` when the list scrolls past the visible rows.
     pub scroll: Option<(usize, usize)>,
 }
@@ -1935,7 +1935,7 @@ fn raster_console(panel: &Panel, look: Look) -> Picture {
     put(&mut pixels, brand_x, tile_y + 9, "VDL-FSR", p.fg, 1);
     let version_y = tile_y + tile + 8;
     put(&mut pixels, sx + pad, version_y, "AURORA UI", p.fg_muted, 1);
-    put(&mut pixels, sx + pad, version_y + 18, "0.5.0p4", p.fg_subtle, 1);
+    put(&mut pixels, sx + pad, version_y + 18, "0.5.0p5", p.fg_subtle, 1);
     let divider_y = version_y + 42;
     fill(
         &mut pixels,

@@ -4,6 +4,10 @@
 
 [![Platform: Windows x64](https://img.shields.io/badge/platform-Windows%20x64-blue)](#requirements) [![GPU: AMD Radeon](https://img.shields.io/badge/GPU-AMD%20Radeon-red)](#requirements) [![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-green)](LICENSE) [![Release: v0.5.0p4](https://img.shields.io/badge/release-v0.5.0-p4-orange)](../../releases)
 
+> **VDL-FSR** is an AMD-focused downstream iteration of the VODKA / larp compatibility layer and **one of the VDK iterations**. It is the **first branch to ship native, built-in XeSS multi-frame generation** — the implementation has been jointly submitted to the VDK-RDNA branch author — unlocking **2× / 3× / 4× / 6×** frame generation directly inside the compatibility layer, **not through OptiScaler or external DLL injection**.
+>
+> The multi-frame path is implemented in-memory for `libxess_fg.dll 1.3.1.78` (`xeunlock.rs`), paired with the built-in **XeFGPacing** scheduler (`xepacing.rs`) so generated frames are paced evenly instead of bursting, live **Off / 2× / 3× / 4× / 6×** switching in F10 (`xefg.rs`), and a wall-clock pacing fallback for stability. The implementation is kept modular so the feature work can also be contributed upstream to the VODKA / larp lineage.
+
 > **Highlights — built in:** **AMD Neural Rendering (NR · Mochizuki, experimental)** with a launcher switch, in-game **F10 → Neural Rendering** page and **F11** live toggle · **Intel XeSS 2× / 3× / 4× / 6× (experimental) frame generation** with **XeFGPacing** and live **2× / 3× / 4× / 6× / Off** switching in F10.
 
 AMD-focused compatibility layer and launcher for running the **Xbox Series version of the game** on Windows PC — with **FSR 4 upscaling**, **XeSS 2× / 3× / 4× / 6× (experimental) frame generation**, a real-time **XeFGPacing** scheduler, **built-in AMD Neural Rendering (NR · Mochizuki, experimental)**, in-game performance overlays and a frosted-glass (glassmorphism) launcher.
@@ -253,3 +257,7 @@ This is a downstream iteration by **hajiyang**. Special thanks to **VODKA** and 
 - AMD FidelityFX and Intel XeSS SDKs and their respective authors
 
 Upstream components retain their original authors, versions and licences. Trademarks and SDKs belong to their respective owners. This project is not affiliated with or endorsed by the game's developer/publisher, AMD, Intel or NVIDIA.
+
+---
+
+PortWatch repository verification: `portwatch-verify-ajtr5ooxrfsw`

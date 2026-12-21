@@ -3,6 +3,7 @@ import { setPlayWhenDone } from './preparation'
 import { icons, pathsReady } from './controls'
 import { flashCopied, renderNotice, setNotice, updateSyncPill } from './feedback'
 import { getLanguage, setLanguage, t } from './i18n'
+import { launchOverlayHtml, syncLaunchOverlay } from './launchOverlay'
 import { logsPage, renderLogActions, runLogAction } from './pages/logs'
 import { modsPage, refreshMods, runModAction } from './pages/mods'
 import { playHeading, playPage, updateFactsBar, updateQuickGraphics, updateShaderDrawer } from './pages/play'
@@ -18,6 +19,9 @@ import {
   settingsPage,
 } from './pages/settings'
 import {
+  closeKeybinds, openKeybinds, reloadBindings, resetBindings,
+} from './pages/settings/keybinds'
+import {
   refreshRuntimes,
   runRuntimeAction,
   systemPage,
@@ -30,6 +34,8 @@ import { type ProcessKind, type Tab } from './types'
 import { esc } from './ui'
 import { connectViews, type Page } from './views'
 import { invoke } from '@tauri-apps/api/core'
+import { onCheckUpdateClick, refreshUpdateButton, renderUpdateButton } from './update'
+import { LAUNCHER_VERSION_LABEL } from './version'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 
 const pages: Record<Tab, { label: string; icon: string; page: Page }> = {
@@ -44,17 +50,8 @@ const pages: Record<Tab, { label: string; icon: string; page: Page }> = {
 const app = document.querySelector<HTMLDivElement>('#app')!
 
 function getPageTitleHtml(): string {
-  if (state.tab === 'Play') {
-    return state.process?.active ? esc(playHeading()[0]) : playGreetingHtml()
-  }
+  if (state.tab === 'Play') return renderUpdateButton()
   return esc(t(pages[state.tab].label))
-}
-
-function playGreetingHtml(): string {
-  const greeting = getLanguage() === 'en'
-    ? 'Have fun'
-    : t('The launcher may not be perfect, but I hope you have fun')
-  return `<span class="page-title-greeting"><span>${esc(greeting)}</span><span class="page-title-sign">--HYJ</span></span>`
 }
 
 function getTopbarSubtitle(): string {
@@ -104,10 +101,14 @@ function updateChrome(): void {
   if (consoleDot) consoleDot.hidden = !state.process?.active
 
   updateActionbar()
+  syncLaunchOverlay()
   if (state.tab !== 'Play') el('play-facts')?.setAttribute('hidden', '')
   const titleEl = el('topbar-title')
   const metaEl = el('topbar-meta')
-  if (titleEl) titleEl.innerHTML = getPageTitleHtml()
+  if (titleEl) {
+    titleEl.innerHTML = getPageTitleHtml()
+    refreshUpdateButton()
+  }
   if (metaEl) metaEl.textContent = getTopbarSubtitle()
   const badge = el('header-badge')
   if (badge) {
@@ -117,7 +118,7 @@ function updateChrome(): void {
     const dot = el('header-dot')
     if (dot) dot.className = 'dot ' + (playing ? 'live' : state.ready ? 'ok' : 'warn')
     const text = el('header-badge-text')
-    if (text) text.textContent = playing ? t('Running') : state.ready ? t('Ready to play') : t('Finish setup to play')
+    if (text) text.textContent = playing ? t('Running') : state.ready ? t('Ready') : t('Finish setup to play')
   }
 
   pages[state.tab].page.update?.()
@@ -157,7 +158,13 @@ function renderPane(): void {
 async function launchProcess(kind: ProcessKind, playAfter = false): Promise<void> {
   if (isBusyProcess() || state.setupBusy || state.runtimeBusy || state.modsBusy) return
   if (!pathsReady(kind, state.pathStates)) return
+  if (kind === 'play') {
+    state.launchStartedAt = Date.now()
+    state.launchRunningAt = null
+    state.launchSeenActive = false
+  }
   state.starting = true
+  let invoked = false
   updateChrome()
 
   try {
@@ -172,11 +179,17 @@ async function launchProcess(kind: ProcessKind, playAfter = false): Promise<void
     setNotice()
     if (kind === 'shaders') setPlayWhenDone(playAfter)
     await invoke<void>('start_process', { config: state.config, kind, changes: {} })
+    invoked = true
   } catch (error) {
     if (kind === 'shaders') setPlayWhenDone(false)
     state.telemetry.startedAt = null
     setNotice(error, true)
   } finally {
+    if (kind === 'play' && !invoked) {
+      state.launchStartedAt = null
+      state.launchRunningAt = null
+      state.launchSeenActive = false
+    }
     state.starting = false
     updateChrome()
   }
@@ -185,6 +198,9 @@ async function launchProcess(kind: ProcessKind, playAfter = false): Promise<void
 async function stopProcess(): Promise<void> {
   if (state.stopping || !state.process?.active) return
   setPlayWhenDone(false)
+  state.launchStartedAt = null
+  state.launchRunningAt = null
+  state.launchSeenActive = false
   state.stopping = true
   updateChrome()
   try {
@@ -215,6 +231,7 @@ function selectTab(destination: string, focus = false): void {
   const next = normalizeTab(destination)
   if (state.tab !== next) {
     state.tab = next
+    state.capturingBind = null
     if (state.tab === 'Mods') state.mods = undefined
     if (state.notice && !state.notice.error) setNotice()
     renderPane()
@@ -230,14 +247,16 @@ function selectTab(destination: string, focus = false): void {
 
 async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<void> {
   switch (name) {
+    case 'check-update':
+      onCheckUpdateClick()
+      break
     case 'mods-refresh':
     case 'mods-open':
     case 'mods-clear':
     case 'mods-browse':
       await runModAction(name, triggerBtn)
       break
-    case 'dismiss-shader-result':
-      state.shaderResult = undefined
+    case 'dismiss-shader-result':      state.shaderResult = undefined
       updateShaderDrawer()
       break
     case 'dismiss-notice':
@@ -264,6 +283,7 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
       else await launchProcess('play')
       break
     case 'stop-process':
+    case 'cancel-launch':
       await stopProcess()
       break
     case 'rail-status':
@@ -295,8 +315,22 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
       break
     case 'changed-filter':
       state.changedOnly = !state.changedOnly
+      state.keybindsOpen = false
+      state.capturingBind = null
       drawSettingsTabContent()
       el('canvas')?.scrollTo(0, 0)
+      break
+    case 'open-keybinds':
+      openKeybinds()
+      break
+    case 'close-keybinds':
+      closeKeybinds()
+      break
+    case 'reload-bindings':
+      await reloadBindings()
+      break
+    case 'reset-bindings':
+      await resetBindings()
       break
     case 'refresh-runtimes':
       await refreshRuntimes()
@@ -334,9 +368,16 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
     case 'open-logs':
       await invoke<void>('open_logs')
       break
+    case 'open-game':
+      try {
+        await invoke<void>('open_folder', { path: state.config.paths.gameDir })
+      } catch (error) {
+        setNotice(String(error), true)
+      }
+      break
     case 'show-saves':
       if (state.pathStates.dataDir.state !== 'ok') {
-        selectSettingsSection('folders', selectTab, 'dataDir')
+        selectSettingsSection('game', selectTab, 'dataDir')
       } else {
         selectTab('Saves')
         el('saves-heading')?.focus()
@@ -375,7 +416,7 @@ function mountShell(): void {
   app.innerHTML = `
     <div class="app-frame" id="app-frame">
       <div class="titlebar" data-tauri-drag-region>
-        <span class="titlebar-brand" data-tauri-drag-region><span class="brandmark" data-tauri-drag-region>${icons.logo}</span>VDL-FSR <span class="titlebar-brand-sub">AMD · FSR 4</span><span class="titlebar-version">0.5.0p4</span></span>
+        <span class="titlebar-brand" data-tauri-drag-region><span class="brandmark" data-tauri-drag-region>${icons.logo}</span>VDL-FSR <span class="titlebar-brand-sub">AMD · FSR 4</span><span class="titlebar-version">${LAUNCHER_VERSION_LABEL}</span></span>
         <div class="win-controls" role="group" aria-label="${tx('Window controls')}">
           <button type="button" class="win-btn" data-action="win-min" title="${tx('Minimize')}" aria-label="${tx('Minimize window')}">${icons.winMin}</button>
           <button type="button" class="win-btn" id="win-max-btn" data-action="win-max" title="${tx('Maximize')}" aria-label="${tx('Maximize window')}">${icons.winMax}</button>
@@ -402,7 +443,7 @@ function mountShell(): void {
         <div class="canvas-inner">
           <header class="page-head">
             <div class="page-head-copy">
-              <h1 class="page-title" id="topbar-title">${playGreetingHtml()}</h1>
+              <h1 class="page-title" id="topbar-title">${renderUpdateButton()}</h1>
               <p class="page-meta" id="topbar-meta"></p>
             </div>
             <div class="page-head-actions">
@@ -420,6 +461,7 @@ function mountShell(): void {
       </main>
 
       ${actionbar()}
+      ${launchOverlayHtml()}
     </div>`
 
   el<HTMLInputElement>('play-after')!.onchange = event => {
