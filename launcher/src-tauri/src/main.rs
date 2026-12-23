@@ -148,6 +148,25 @@ fn runtime_install_keeps_operations_exclusive_and_settings_available() {
     assert!(change_mod(&state, || Ok(())).is_ok());
 }
 
+#[cfg(test)]
+#[test]
+fn nr_defaults_force_follow_off_and_balance_scale_once() {
+    let old = "[DlssNr]\nEnabled = true\nMochiResolutionScale = 0.85\nMochiFollowInputRes = true\n\n[Menu]\nLanguage = zh\n";
+    let updated = nr_apply_defaults_in(old);
+    assert_eq!(ini_get_in(&updated, "DlssNr", "MochiFollowInputRes").as_deref(), Some("false"));
+    assert_eq!(ini_get_in(&updated, "DlssNr", "MochiResolutionScale").as_deref(), Some("0.75"));
+    assert_eq!(ini_get_in(&updated, "DlssNr", "MochiModel").as_deref(), Some("0"));
+    assert_eq!(ini_get_in(&updated, "DlssNr", "MochiStyle").as_deref(), Some("3"));
+    assert_eq!(ini_get_in(&updated, "DlssNr", "VdlNrDefaults").as_deref(), Some("0602"));
+    assert_eq!(ini_get_in(&updated, "Menu", "Language").as_deref(), Some("zh"));
+
+    let chosen = ini_set_in(&updated, "DlssNr", "MochiResolutionScale", "0.85").unwrap();
+    let chosen = ini_set_in(&chosen, "DlssNr", "MochiFollowInputRes", "true").unwrap();
+    let again = nr_apply_defaults_in(&chosen);
+    assert_eq!(ini_get_in(&again, "DlssNr", "MochiResolutionScale").as_deref(), Some("0.85"));
+    assert_eq!(ini_get_in(&again, "DlssNr", "MochiFollowInputRes").as_deref(), Some("false"));
+}
+
 #[tauri::command]
 fn save_config(
     state: State<'_, Launcher>,
@@ -353,6 +372,194 @@ fn nr_hide_native_in(text: &str) -> String {
     out
 }
 
+fn ini_get_in(text: &str, section: &str, key: &str) -> Option<String> {
+    let (start, end) = ini_section_bounds(text, section)?;
+    text[start..end].lines().find_map(|line| {
+        let (name, value) = line.split_once('=')?;
+        name.trim().eq_ignore_ascii_case(key).then(|| value.trim().to_string())
+    })
+}
+
+/// `LARP_NR_FOLLOW_INPUT_RES`: explicit opt-in for NR following the input
+/// resolution. Off since 0.6.0p1: following it together with a scaled NR
+/// resolution keeps two working extents and rebuilds them in a loop when VRAM
+/// headroom is low.
+fn nr_follow_input_res_allowed() -> bool {
+    std::env::var("LARP_NR_FOLLOW_INPUT_RES").is_ok_and(|v| {
+        let v = v.trim();
+        !(v.is_empty()
+            || v == "0"
+            || v.eq_ignore_ascii_case("off")
+            || v.eq_ignore_ascii_case("false")
+            || v.eq_ignore_ascii_case("no"))
+    })
+}
+
+/// The 0.6.0p1 NR defaults: reference profile applied once (migrating old
+/// defaults), resolution scale 0.75, and follow-input-resolution forced off
+/// unless `LARP_NR_FOLLOW_INPUT_RES` explicitly enables it.
+fn nr_apply_defaults_in(text: &str) -> String {
+    const NR_DEFAULTS: [(&str, &str); 23] = [
+        ("MochiModel", "0"),
+        ("MochiSmallOptimizedLayers", "2"),
+        ("MochiOptimizedLayers", "2"),
+        ("MochiResolutionScale", "0.75"),
+        ("MochiStyle", "3"),
+        ("MochiIntensity", "auto"),
+        ("MochiPasses", "1"),
+        ("AmdResidualIntensity", "auto"),
+        ("AmdResidualLimit", "auto"),
+        ("AmdResidualTemporal", "auto"),
+        ("AmdTemporalStability", "auto"),
+        ("AmdLmxxfOutputSmooth", "auto"),
+        ("AmdNrLook", "1"),
+        ("MochiLookMode", "auto"),
+        ("AmdSharpness", "0.10"),
+        ("AmdFaceDetail", "true"),
+        ("SkinProtection", "true"),
+        ("MochiSkinIndependent", "auto"),
+        ("MochiStyleGrade", "auto"),
+        ("MochiStyleGradeAccel", "auto"),
+        ("MochiPreprocess", "auto"),
+        ("MochiD3D12Passthrough", "auto"),
+        ("MochiPlacement", "auto"),
+    ];
+    let mut out = text.to_string();
+    if !nr_follow_input_res_allowed() {
+        if let Some(updated) = ini_set_in(&out, "DlssNr", "MochiFollowInputRes", "false") {
+            out = updated;
+        }
+    }
+    let marker = ini_get_in(&out, "DlssNr", "VdlNrDefaults");
+    let scale = ini_get_in(&out, "DlssNr", "MochiResolutionScale").unwrap_or_default();
+    let scale = scale.trim();
+    if marker.as_deref() != Some("0602") {
+        for (key, value) in NR_DEFAULTS {
+            if let Some(updated) = ini_set_in(&out, "DlssNr", key, value) {
+                out = updated;
+            }
+        }
+        if let Some(updated) = ini_set_in(&out, "DlssNr", "VdlNrDefaults", "0602") {
+            out = updated;
+        }
+    } else if scale.is_empty() {
+        if let Some(updated) = ini_set_in(&out, "DlssNr", "MochiResolutionScale", "0.75") {
+            out = updated;
+        }
+    }
+    out
+}
+
+fn nr_sync_ini_text(text: &str, enabled: bool) -> String {
+    let text = nr_apply_defaults_in(text);
+    let text = nr_sync_hotkey_in(&text, enabled).unwrap_or(text);
+    nr_hide_native_in(&text)
+}
+
+/// Applies or restores the NR anti-trail profile next to `OptiScaler.ini`.
+/// Active while `VdlNrAntiTrail` is true, independent of `Enabled`.
+fn nr_apply_anti_trail(dir: &Path) {
+    const PROFILE: [(&str, &str); 14] = [
+        ("AmdTemporalStability", "0.00"),
+        ("AmdLmxxfOutputSmooth", "0.00"),
+        ("AmdResidualTemporal", "false"),
+        ("MochiLookMode", "false"),
+        ("MochiChainedHistory", "false"),
+        ("MochiPreHistory", "false"),
+        ("MochiFrameReuse", "false"),
+        ("MochiJitterHistory", "false"),
+        ("RecurrentTemporalCnn", "false"),
+        ("AmdInterleave", "1.0"),
+        ("AmdInterleaveFreshHistory", "false"),
+        ("AmdInterleaveModelHistory", "false"),
+        ("AmdLmxxfHistory", "false"),
+        ("AmdLmxxfClassicCarry", "false"),
+    ];
+    let ini = dir.join("OptiScaler.ini");
+    let backup = dir.join("OptiScaler.vdl-antitrail");
+    let Ok(text) = fs::read_to_string(&ini) else { return };
+    let truthy = |key: &str| {
+        ini_get_in(&text, "DlssNr", key).is_some_and(|v| {
+            let v = v.trim();
+            v.eq_ignore_ascii_case("true") || v == "1"
+        })
+    };
+    let env_disabled = std::env::var("LARP_NR_ANTITRAIL").is_ok_and(|v| {
+        let v = v.trim();
+        v.is_empty()
+            || v == "0"
+            || v.eq_ignore_ascii_case("off")
+            || v.eq_ignore_ascii_case("false")
+            || v.eq_ignore_ascii_case("no")
+    });
+    let active = truthy("VdlNrAntiTrail") && !env_disabled;
+    if active {
+        if !backup.is_file() {
+            let mut saved = String::new();
+            for (key, _) in PROFILE {
+                let value = ini_get_in(&text, "DlssNr", key).unwrap_or_default();
+                saved.push_str(key);
+                saved.push_str(" = ");
+                saved.push_str(&value);
+                saved.push('\n');
+            }
+            if fs::write(&backup, saved).is_err() {
+                return;
+            }
+        }
+        let mut out = text.clone();
+        for (key, value) in PROFILE {
+            if let Some(updated) = ini_set_in(&out, "DlssNr", key, value) {
+                out = updated;
+            }
+        }
+        if out != text {
+            let _ = fs::write(&ini, out);
+        }
+    } else {
+        let applied = PROFILE.iter().all(|(key, value)| {
+            ini_get_in(&text, "DlssNr", key)
+                .is_some_and(|v| v.trim().eq_ignore_ascii_case(value))
+        });
+        let saved = if backup.is_file() {
+            fs::read_to_string(&backup).ok()
+        } else if applied {
+            let mut out = String::new();
+            for (key, _) in PROFILE {
+                out.push_str(key);
+                out.push_str(" = ");
+                out.push_str(if key == "AmdInterleave" { "2.0" } else { "auto" });
+                out.push('\n');
+            }
+            Some(out)
+        } else {
+            None
+        };
+        if let Some(saved) = saved {
+            let mut out = text.clone();
+            for line in saved.lines() {
+                let Some((key, value)) = line.split_once('=') else { continue };
+                let key = key.trim();
+                let value = value.trim();
+                let value = if value.is_empty() {
+                    if key == "AmdInterleave" { "2.0" } else { "auto" }
+                } else {
+                    value
+                };
+                if let Some(updated) = ini_set_in(&out, "DlssNr", key, value) {
+                    out = updated;
+                }
+            }
+            if out != text {
+                let _ = fs::write(&ini, out);
+            }
+        }
+        if backup.is_file() {
+            let _ = fs::remove_file(&backup);
+        }
+    }
+}
+
 /// AMD-NR is mounted through its `winmm.dll` proxy next to the runner. When
 /// Neural Rendering is off the launcher parks that file as `winmm.dll.nr`, so
 /// the game starts with no AMD-NR hooks, hooks files or notices at all.
@@ -407,13 +614,13 @@ fn nr_status() -> Reply<NrStatus> {
             .and_then(|path| {
                 let text = fs::read_to_string(&path).ok()?;
                 let enabled = nr_enabled_in(&text)?;
-                let synced =
-                    nr_hide_native_in(&nr_sync_hotkey_in(&text, enabled).unwrap_or(text.clone()));
+                let synced = nr_sync_ini_text(&text, enabled);
                 if synced != text {
                     let _ = fs::write(&path, synced);
                 }
                 if let Some(dir) = path.parent() {
                     nr_sync_mount(dir, enabled);
+                    nr_apply_anti_trail(dir);
                 }
                 Some(enabled)
             })
@@ -433,12 +640,13 @@ fn nr_enabled() -> Reply<bool> {
         let path = nr_ini_path().context("OptiScaler.ini was not found next to the launcher")?;
         let text = fs::read_to_string(&path).with_context(|| format!("Reading {}", path.display()))?;
         let enabled = nr_enabled_in(&text).context("OptiScaler.ini has no [DlssNr] Enabled setting")?;
-        let synced = nr_hide_native_in(&nr_sync_hotkey_in(&text, enabled).unwrap_or(text.clone()));
+        let synced = nr_sync_ini_text(&text, enabled);
         if synced != text {
             let _ = fs::write(&path, synced);
         }
         if let Some(dir) = path.parent() {
             nr_sync_mount(dir, enabled);
+            nr_apply_anti_trail(dir);
         }
         Ok(enabled)
     })())
@@ -458,10 +666,11 @@ fn set_nr_enabled(enabled: bool) -> Reply<bool> {
         let text = fs::read_to_string(&path).with_context(|| format!("Reading {}", path.display()))?;
         let updated = nr_set_enabled_in(&text, enabled)
             .context("OptiScaler.ini has no [DlssNr] section")?;
-        let updated = nr_hide_native_in(&nr_sync_hotkey_in(&updated, enabled).unwrap_or(updated));
+        let updated = nr_sync_ini_text(&updated, enabled);
         fs::write(&path, updated).with_context(|| format!("Writing {}", path.display()))?;
         if let Some(dir) = path.parent() {
             nr_sync_mount(dir, enabled);
+            nr_apply_anti_trail(dir);
         }
         Ok(enabled)
     })())
@@ -510,8 +719,19 @@ fn guarded_start(
     };
     if let Some(path) = nr_ini_path() {
         if let Ok(text) = fs::read_to_string(&path) {
-            if let (Some(enabled), Some(dir)) = (nr_enabled_in(&text), path.parent()) {
+            let enabled = nr_enabled_in(&text);
+            let synced = match enabled {
+                Some(enabled) => nr_sync_ini_text(&text, enabled),
+                None => nr_apply_defaults_in(&text),
+            };
+            if synced != text {
+                let _ = fs::write(&path, synced);
+            }
+            if let (Some(enabled), Some(dir)) = (enabled, path.parent()) {
                 nr_sync_mount(dir, enabled);
+            }
+            if let Some(dir) = path.parent() {
+                nr_apply_anti_trail(dir);
             }
         }
     }

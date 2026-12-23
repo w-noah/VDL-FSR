@@ -8,6 +8,7 @@
 
 use std::fs;
 use std::path::PathBuf;
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
@@ -175,6 +176,264 @@ pub(crate) fn enabled() -> bool {
         .is_some_and(|v| parse_bool(Some(v)))
 }
 
+/// `LARP_NR_FOLLOW_INPUT_RES`: explicit opt-in for NR following the input
+/// resolution. Off since 0.6.0p1: following it together with a scaled NR
+/// resolution keeps two working extents and rebuilds them in a loop when VRAM
+/// headroom is low.
+const FOLLOW_INPUT_RES_ENV: &str = "LARP_NR_FOLLOW_INPUT_RES";
+/// NR resolution default since 0.6.0p1: Balanced (75%).
+pub(crate) const DEFAULT_RES_SCALE: &str = "0.75";
+/// Marks that the 0.6.0p1 NR defaults were applied to `OptiScaler.ini`.
+const DEFAULTS_MARKER_KEY: &str = "VdlNrDefaults";
+const DEFAULTS_MARKER: &str = "0602";
+const ANTI_TRAIL_KEY: &str = "VdlNrAntiTrail";
+const ANTI_TRAIL_BACKUP: &str = "OptiScaler.vdl-antitrail";
+
+/// NR anti-trail profile: disables the internal temporal/history chains so NR
+/// stays close to single-frame processing. Only active while NR is enabled.
+const ANTI_TRAIL_PROFILE: [(&str, &str); 14] = [
+    ("AmdTemporalStability", "0.00"),
+    ("AmdLmxxfOutputSmooth", "0.00"),
+    ("AmdResidualTemporal", "false"),
+    ("MochiLookMode", "false"),
+    ("MochiChainedHistory", "false"),
+    ("MochiPreHistory", "false"),
+    ("MochiFrameReuse", "false"),
+    ("MochiJitterHistory", "false"),
+    ("RecurrentTemporalCnn", "false"),
+    ("AmdInterleave", "1.0"),
+    ("AmdInterleaveFreshHistory", "false"),
+    ("AmdInterleaveModelHistory", "false"),
+    ("AmdLmxxfHistory", "false"),
+    ("AmdLmxxfClassicCarry", "false"),
+];
+
+fn anti_trail_default(key: &str) -> &'static str {
+    match key {
+        "AmdInterleave" => "2.0",
+        _ => "auto",
+    }
+}
+
+/// NR parameter defaults (matching the 0.6.0p1 reference profile).
+const NR_DEFAULTS: [(&str, &str); 23] = [
+    ("MochiModel", "0"),
+    ("MochiSmallOptimizedLayers", "2"),
+    ("MochiOptimizedLayers", "2"),
+    ("MochiResolutionScale", "0.75"),
+    ("MochiStyle", "3"),
+    ("MochiIntensity", "auto"),
+    ("MochiPasses", "1"),
+    ("AmdResidualIntensity", "auto"),
+    ("AmdResidualLimit", "auto"),
+    ("AmdResidualTemporal", "auto"),
+    ("AmdTemporalStability", "auto"),
+    ("AmdLmxxfOutputSmooth", "auto"),
+    ("AmdNrLook", "1"),
+    ("MochiLookMode", "auto"),
+    ("AmdSharpness", "0.10"),
+    ("AmdFaceDetail", "true"),
+    ("SkinProtection", "true"),
+    ("MochiSkinIndependent", "auto"),
+    ("MochiStyleGrade", "auto"),
+    ("MochiStyleGradeAccel", "auto"),
+    ("MochiPreprocess", "auto"),
+    ("MochiD3D12Passthrough", "auto"),
+    ("MochiPlacement", "auto"),
+];
+
+/// Whether the player explicitly allows NR to follow the input resolution.
+pub(crate) fn follow_input_res_allowed() -> bool {
+    static ALLOWED: OnceLock<bool> = OnceLock::new();
+    *ALLOWED.get_or_init(|| {
+        std::env::var(FOLLOW_INPUT_RES_ENV).is_ok_and(|v| {
+            let v = v.trim();
+            !(v.is_empty()
+                || v == "0"
+                || v.eq_ignore_ascii_case("off")
+                || v.eq_ignore_ascii_case("false")
+                || v.eq_ignore_ascii_case("no"))
+        })
+    })
+}
+
+/// The 0.6.0p1 NR defaults for `OptiScaler.ini` text: resolution scale 0.75
+/// (migrating the old 0.85 default once), and follow-input-resolution forced
+/// off unless `LARP_NR_FOLLOW_INPUT_RES` explicitly enables it.
+fn apply_defaults_text(text: &str, follow_allowed: bool) -> String {
+    let mut out = text.to_string();
+    if !follow_allowed {
+        if let Some(updated) = set(&out, SECTION, "MochiFollowInputRes", "false") {
+            out = updated;
+        }
+    }
+    let marker = get(&out, SECTION, DEFAULTS_MARKER_KEY);
+    let scale = get(&out, SECTION, "MochiResolutionScale").unwrap_or_default();
+    let scale = scale.trim();
+    if marker.as_deref() != Some(DEFAULTS_MARKER) {
+        for (key, value) in NR_DEFAULTS {
+            if let Some(updated) = set(&out, SECTION, key, value) {
+                out = updated;
+            }
+        }
+        if let Some(updated) = set(&out, SECTION, DEFAULTS_MARKER_KEY, DEFAULTS_MARKER) {
+            out = updated;
+        }
+    } else if scale.is_empty() {
+        if let Some(updated) = set(&out, SECTION, "MochiResolutionScale", DEFAULT_RES_SCALE) {
+            out = updated;
+        }
+    }
+    out
+}
+
+/// `LARP_NR_ANTITRAIL=0` (or off/false/no/empty) force-disables the
+/// anti-trail profile as an emergency fallback.
+fn anti_trail_env_disabled() -> bool {
+    std::env::var("LARP_NR_ANTITRAIL").is_ok_and(|v| {
+        let v = v.trim();
+        v.is_empty()
+            || v == "0"
+            || v.eq_ignore_ascii_case("off")
+            || v.eq_ignore_ascii_case("false")
+            || v.eq_ignore_ascii_case("no")
+    })
+}
+
+/// Whether the F10 NR anti-trail switch is on (default off).
+pub(crate) fn anti_trail_enabled() -> bool {
+    !anti_trail_env_disabled()
+        && read_ini()
+            .and_then(|text| get(&text, SECTION, ANTI_TRAIL_KEY))
+            .is_some_and(|v| parse_bool(Some(v)))
+}
+
+fn anti_trail_profile_applied(text: &str) -> bool {
+    ANTI_TRAIL_PROFILE.iter().all(|(key, value)| {
+        get(text, SECTION, key)
+            .is_some_and(|v| v.trim().eq_ignore_ascii_case(value))
+    })
+}
+
+fn anti_trail_path() -> Option<PathBuf> {
+    ini_path().map(|p| p.with_file_name(ANTI_TRAIL_BACKUP))
+}
+
+fn read_anti_trail_backup() -> Option<Vec<(String, String)>> {
+    let text = fs::read_to_string(anti_trail_path()?).ok()?;
+    Some(
+        text.lines()
+            .filter_map(|line| {
+                let (k, v) = line.split_once('=')?;
+                Some((k.trim().to_string(), v.trim().to_string()))
+            })
+            .collect(),
+    )
+}
+
+fn write_anti_trail_backup(pairs: &[(String, String)]) -> bool {
+    let Some(path) = anti_trail_path() else { return false };
+    let mut out = String::new();
+    for (key, value) in pairs {
+        out.push_str(key);
+        out.push_str(" = ");
+        out.push_str(value);
+        out.push('\n');
+    }
+    fs::write(path, out).is_ok()
+}
+
+/// Applies the anti-trail profile while the switch is on (independent of the
+/// NR on/off state, so F11 toggles and the pre-game phase keep it applied),
+/// and restores the saved values only when the switch is turned off.
+pub(crate) fn apply_anti_trail() {
+    let Some(text) = read_ini() else { return };
+    let active = anti_trail_enabled();
+    if active {
+        if read_anti_trail_backup().is_none() {
+            let saved: Vec<(String, String)> = ANTI_TRAIL_PROFILE
+                .iter()
+                .map(|(key, _)| {
+                    (
+                        (*key).to_string(),
+                        get(&text, SECTION, key).unwrap_or_default(),
+                    )
+                })
+                .collect();
+            if !write_anti_trail_backup(&saved) {
+                tracing::warn!("nr: could not write anti-trail backup; profile not applied");
+                return;
+            }
+        }
+        let mut out = text;
+        let mut changed = false;
+        for (key, value) in ANTI_TRAIL_PROFILE {
+            if get(&out, SECTION, key).as_deref() != Some(value) {
+                if let Some(updated) = set(&out, SECTION, key, value) {
+                    out = updated;
+                    changed = true;
+                }
+            }
+        }
+        if changed && write_ini(&out) {
+            tracing::info!("nr: anti-trail profile applied");
+        }
+        if !stopped() {
+            for (key, value) in ANTI_TRAIL_PROFILE {
+                let _ = apply_live(key, value);
+            }
+        }
+    } else {
+        let saved = read_anti_trail_backup();
+        let restore = if let Some(saved) = saved {
+            saved
+        } else if anti_trail_profile_applied(&text) {
+            ANTI_TRAIL_PROFILE
+                .iter()
+                .map(|(key, _)| ((*key).to_string(), anti_trail_default(key).to_string()))
+                .collect()
+        } else {
+            return;
+        };
+        let mut out = text;
+        let mut changed = false;
+        for (key, value) in restore {
+            let value = if value.is_empty() {
+                anti_trail_default(&key).to_string()
+            } else {
+                value
+            };
+            if get(&out, SECTION, &key).as_deref() != Some(value.as_str()) {
+                if let Some(updated) = set(&out, SECTION, &key, &value) {
+                    out = updated;
+                    changed = true;
+                }
+            }
+            if !stopped() {
+                let _ = apply_live(&key, &value);
+            }
+        }
+        if changed {
+            let _ = write_ini(&out);
+        }
+        if let Some(path) = anti_trail_path() {
+            let _ = fs::remove_file(path);
+        }
+        tracing::info!("nr: anti-trail profile restored");
+    }
+}
+
+/// Applies the 0.6.0p1 NR defaults to `OptiScaler.ini` (the launcher does the
+/// same before every start; this covers starts that bypass it).
+pub(crate) fn ensure_defaults() {
+    let Some(text) = read_ini() else { return };
+    let updated = apply_defaults_text(&text, follow_input_res_allowed());
+    if updated != text {
+        let _ = write_ini(&updated);
+    }
+    apply_anti_trail();
+}
+
 pub(crate) fn value(key: &str) -> Option<String> {
     read_ini().and_then(|text| get(&text, SECTION, key))
 }
@@ -308,6 +567,9 @@ pub(crate) fn save(key: &str, value: &str) -> (bool, bool) {
         return (false, false);
     }
     let live = !stopped() && apply_live(key, value);
+    if key == ANTI_TRAIL_KEY {
+        apply_anti_trail();
+    }
     tracing::info!(key, value, live, "nr: saved DlssNr key");
     (saved, live)
 }
@@ -361,16 +623,22 @@ fn send_toggle_key() {
 pub(crate) fn write_enabled(want: bool) -> bool {
     let Some(text) = read_ini() else { return false };
     if parse_bool(get(&text, SECTION, KEY_ENABLED)) == want {
+        apply_anti_trail();
         return true;
     }
     let value = if want { "true" } else { "false" };
-    set(&text, SECTION, KEY_ENABLED, value).is_some_and(|updated| write_ini(&updated))
+    let ok = set(&text, SECTION, KEY_ENABLED, value).is_some_and(|updated| write_ini(&updated));
+    if ok {
+        apply_anti_trail();
+    }
+    ok
 }
 
 pub(crate) fn set_enabled(want: bool) -> ToggleResult {
     let Some(text) = read_ini() else { return ToggleResult::Unavailable };
     let current = parse_bool(get(&text, SECTION, KEY_ENABLED));
     if current == want {
+        apply_anti_trail();
         return ToggleResult::Unchanged;
     }
 
@@ -421,5 +689,27 @@ mod tests {
         let updated = set(SAMPLE, SECTION, "ToggleKey", "0x7A").unwrap();
         assert_eq!(get(&updated, SECTION, "ToggleKey").as_deref(), Some("0x7A"));
         assert_eq!(get(&updated, "Menu", "Language").as_deref(), Some("zh"));
+    }
+
+    #[test]
+    fn defaults_force_follow_off_and_balance_scale_once() {
+        let old = "[DlssNr]\nEnabled = true\nMochiResolutionScale = 0.85\nMochiFollowInputRes = true\n\n[Menu]\nLanguage = zh\n";
+        let updated = apply_defaults_text(old, false);
+        assert_eq!(get(&updated, SECTION, "MochiFollowInputRes").as_deref(), Some("false"));
+        assert_eq!(get(&updated, SECTION, "MochiResolutionScale").as_deref(), Some("0.75"));
+        assert_eq!(get(&updated, SECTION, DEFAULTS_MARKER_KEY).as_deref(), Some(DEFAULTS_MARKER));
+        assert_eq!(get(&updated, "Menu", "Language").as_deref(), Some("zh"));
+
+        // After the one-time migration, an explicit user choice is kept, but follow stays forced off.
+        let chosen = set(&updated, SECTION, "MochiResolutionScale", "0.85").unwrap();
+        let chosen = set(&chosen, SECTION, "MochiFollowInputRes", "true").unwrap();
+        let again = apply_defaults_text(&chosen, false);
+        assert_eq!(get(&again, SECTION, "MochiResolutionScale").as_deref(), Some("0.85"));
+        assert_eq!(get(&again, SECTION, "MochiFollowInputRes").as_deref(), Some("false"));
+
+        // An explicit environment opt-in leaves follow as the user set it.
+        let allowed = apply_defaults_text(old, true);
+        assert_eq!(get(&allowed, SECTION, "MochiFollowInputRes").as_deref(), Some("true"));
+        assert_eq!(get(&allowed, SECTION, "MochiResolutionScale").as_deref(), Some("0.75"));
     }
 }

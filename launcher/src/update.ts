@@ -14,10 +14,12 @@ type UpdateInfo = {
 }
 
 const CACHE_KEY = 'vdl-fsr:update-check'
-const CACHE_TTL = 6 * 60 * 60 * 1000
+// 只用于启动时先显示上次结果；每次启动仍会在后台重新校验。
+const CACHE_TTL = 10 * 60 * 1000
 
 let result: UpdateInfo | undefined
 let checking = false
+let inflight: Promise<UpdateInfo | undefined> | undefined
 let scheduled = false
 
 function readCache(): UpdateInfo | undefined {
@@ -83,41 +85,59 @@ export function renderUpdateButton(): string {
   return `<button type="button" class="update-btn" id="check-update" data-action="check-update">${icons.refresh}<span id="check-update-label">${tx('Check for updates')}</span></button>`
 }
 
-export async function checkForUpdates(options: { force?: boolean } = {}): Promise<void> {
-  if (checking) return
+async function fetchUpdate(showProgress: boolean): Promise<UpdateInfo | undefined> {
+  if (inflight) return inflight
+  checking = true
+  if (showProgress) paint()
+  inflight = (async () => {
+    try {
+      const fresh = await invoke<UpdateInfo>('check_update', { current: LAUNCHER_VERSION })
+      result = fresh
+      writeCache(fresh)
+      checking = false
+      paint()
+      return fresh
+    } catch {
+      checking = false
+      if (!showProgress && result) {
+        paint()
+        return undefined
+      }
+      const button = document.getElementById('check-update') as HTMLButtonElement | null
+      const label = document.getElementById('check-update-label')
+      if (button) {
+        button.disabled = false
+        button.classList.add('is-error')
+      }
+      if (label) label.textContent = tx('Check failed · Retry')
+      return undefined
+    } finally {
+      inflight = undefined
+    }
+  })()
+  return inflight
+}
+
+export async function checkForUpdates(options: { force?: boolean } = {}): Promise<UpdateInfo | undefined> {
   if (!options.force) {
     const cached = readCache()
     if (cached) {
       result = cached
       paint()
-      return
+      // 启动时先显示缓存，同时在后台静默刷新，避免新版本被缓存拖住。
+      void fetchUpdate(false)
+      return cached
     }
   }
-  checking = true
-  paint()
-  try {
-    result = await invoke<UpdateInfo>('check_update', { current: LAUNCHER_VERSION })
-    writeCache(result)
-  } catch {
-    checking = false
-    const button = document.getElementById('check-update') as HTMLButtonElement | null
-    const label = document.getElementById('check-update-label')
-    if (button) {
-      button.disabled = false
-      button.classList.add('is-error')
-    }
-    if (label) label.textContent = tx('Check failed · Retry')
-    return
-  }
-  checking = false
-  paint()
+  return fetchUpdate(true)
 }
 
 export function onCheckUpdateClick(): void {
-  if (checking) return
-  if (result?.has_update) {
-    void invoke('open_url', { url: result.url }).catch(() => undefined)
-    return
-  }
-  void checkForUpdates({ force: true })
+  void (async () => {
+    const fresh = await fetchUpdate(true)
+    const target = fresh ?? result
+    if (target?.has_update) {
+      void invoke('open_url', { url: target.url }).catch(() => undefined)
+    }
+  })()
 }

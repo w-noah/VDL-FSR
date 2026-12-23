@@ -52,6 +52,23 @@ const PRESENT_THUNK_EXPECTED: [u8; THUNK_SIZE] = [
 const SAMPLE_COUNT: usize = 15;
 const SCHED_LOG_LIMIT: i32 = 12;
 const STATS_WINDOW_NS: i64 = 5_000_000_000;
+/// A gap between two burst starts longer than this (under 4 real frames a
+/// second) is a stall (loading, alt-tab, a hitch), not a frame: it is not
+/// taken as a sample, so the pacing does not stretch the next bursts by it.
+const MAX_PERIOD_NS: i64 = 250_000_000;
+/// Picture-to-picture gaps kept per report window (6X at 120 fps is 3600).
+const GAP_SAMPLES: usize = 4096;
+
+/// `LARP_XESS_FG_STALL_GAP=0` turns the stall filter off (default on).
+fn stall_gap_filter() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        !matches!(
+            std::env::var("LARP_XESS_FG_STALL_GAP").unwrap_or_default().trim().to_ascii_lowercase().as_str(),
+            "0" | "off" | "false" | "no"
+        )
+    })
+}
 
 type PresentFn = unsafe extern "system" fn(*mut c_void, u32, u32, u64, *mut c_void, *mut c_void, u64) -> i64;
 type SchedFn = unsafe extern "system" fn(*mut c_void, *mut c_void, u8, *mut c_void, u32) -> u8;
@@ -97,11 +114,25 @@ struct State {
     ts_rebased: i64,
     ts_clamped: i64,
     last_paced_qpc: i64,
-    gap_sum_qpc: i64,
-    gap_min_qpc: i64,
-    gap_max_qpc: i64,
+    gap_us: [u32; GAP_SAMPLES],
     gap_count: i32,
+    gap_pos: i32,
     stats_deadline: i64,
+    /// Title-frame ledger: the multiplier the window's figures are for, the
+    /// picture kind the next present carries (0 the title's own, k the k-th
+    /// generated, 0xFF not a picture this hook paces), and each title frame's
+    /// start and per-slot error sums.
+    stats_multiplier: i64,
+    pending_kind: u8,
+    frame_no: u64,
+    frame_start_qpc: i64,
+    frame_count: u32,
+    slot_count: [u32; 6],
+    slot_signed_sum_qpc: [i64; 6],
+    slot_abs_sum_qpc: [i64; 6],
+    slot_late: [u32; 6],
+    slot_max_qpc: [i64; 6],
+    short_gaps: u32,
 }
 
 impl State {
@@ -140,13 +171,49 @@ impl State {
             ts_rebased: 0,
             ts_clamped: 0,
             last_paced_qpc: 0,
-            gap_sum_qpc: 0,
-            gap_min_qpc: 0,
-            gap_max_qpc: 0,
+            gap_us: [0; GAP_SAMPLES],
             gap_count: 0,
+            gap_pos: 0,
             stats_deadline: 0,
+            stats_multiplier: 0,
+            pending_kind: 0xFF,
+            frame_no: 0,
+            frame_start_qpc: 0,
+            frame_count: 0,
+            slot_count: [0; 6],
+            slot_signed_sum_qpc: [0; 6],
+            slot_abs_sum_qpc: [0; 6],
+            slot_late: [0; 6],
+            slot_max_qpc: [0; 6],
+            short_gaps: 0,
         }
     }
+}
+
+/// Whether the provider's own scheduler paces the generated frames
+/// (`LARP_XESS_FG_SCHED`, default on; `0` skips it and the deadline rewrite,
+/// leaving every frame of a burst to the wall-clock path [`pace_frame`]).
+fn use_provider_scheduler() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        !matches!(
+            std::env::var("LARP_XESS_FG_SCHED").unwrap_or_default().trim().to_ascii_lowercase().as_str(),
+            "0" | "off" | "false" | "no"
+        )
+    })
+}
+
+/// Slots the rebased deadlines are moved by (`LARP_XESS_FG_DEADLINE_SHIFT`,
+/// default 0; -1 moves every generated frame of a burst one slot earlier).
+fn deadline_shift() -> i64 {
+    static SHIFT: OnceLock<i64> = OnceLock::new();
+    *SHIFT.get_or_init(|| {
+        std::env::var("LARP_XESS_FG_DEADLINE_SHIFT")
+            .ok()
+            .and_then(|v| v.trim().parse::<i64>().ok())
+            .unwrap_or(0)
+            .clamp(-3, 3)
+    })
 }
 
 struct SyncCell(UnsafeCell<State>);
@@ -173,52 +240,129 @@ fn enabled() -> bool {
 
 /// What the frames actually did, as opposed to what the pacing asked them to
 /// do. Shared by both pacing paths so the numbers stay comparable.
-unsafe fn record_gap(s: &mut State, end_qpc: i64) {
-    if s.last_paced_qpc != 0 {
-        let gap = end_qpc - s.last_paced_qpc;
-        s.gap_sum_qpc += gap;
-        if s.gap_count == 0 || gap < s.gap_min_qpc {
-            s.gap_min_qpc = gap;
-        }
-        if gap > s.gap_max_qpc {
-            s.gap_max_qpc = gap;
-        }
-        s.gap_count += 1;
+/// Called once per present the provider's thunk hands on (the title's own
+/// picture and every generated one), after the native present returned.
+/// `kind`: 0 the title's own picture (starts a title frame), k the k-th
+/// generated picture of it.
+fn note_picture(s: &mut State, kind: u8, now_qpc: i64) {
+    if s.last_multiplier < 2 {
+        // Frame generation is not pacing above 2X: nothing to report.
+        s.last_paced_qpc = 0;
+        s.stats_deadline = 0;
+        return;
     }
-    s.last_paced_qpc = end_qpc;
+    if s.stats_deadline == 0 || s.stats_multiplier != s.last_multiplier {
+        s.stats_multiplier = s.last_multiplier;
+        s.last_paced_qpc = 0;
+        reset_stats(s, now_qpc);
+    }
+    if s.last_paced_qpc != 0 {
+        let gap = now_qpc - s.last_paced_qpc;
+        if gap > 0 {
+            if s.interval_qpc > 0 && gap < s.interval_qpc / 2 {
+                s.short_gaps += 1;
+            }
+            let us = (ns_from_qpc(s.freq, gap) / 1_000).clamp(0, i64::from(u32::MAX)) as u32;
+            s.gap_us[s.gap_pos as usize] = us;
+            s.gap_pos = (s.gap_pos + 1) % GAP_SAMPLES as i32;
+            if s.gap_count < GAP_SAMPLES as i32 {
+                s.gap_count += 1;
+            }
+        }
+    }
+    s.last_paced_qpc = now_qpc;
 
-    if s.stats_deadline == 0 {
-        reset_stats(s, end_qpc);
-    } else if end_qpc >= s.stats_deadline {
+    // Title-frame ledger: the title's own picture opens a frame, each
+    // generated picture is measured against its slot `k * interval`.
+    let k = kind as usize;
+    if k < 6 {
+        s.slot_count[k] += 1;
+    }
+    if kind == 0 {
+        s.frame_no += 1;
+        s.frame_start_qpc = now_qpc;
+        s.frame_count += 1;
+    } else if k < 6 && s.frame_start_qpc != 0 && s.interval_qpc > 0 {
+        let offset = now_qpc - s.frame_start_qpc;
+        let expected = s.interval_qpc * k as i64;
+        let dev = offset - expected;
+        s.slot_signed_sum_qpc[k] += dev;
+        s.slot_abs_sum_qpc[k] += dev.abs();
+        if dev.abs() > (s.interval_qpc / 2).max(1) {
+            s.slot_late[k] += 1;
+        }
+        if dev.abs() > s.slot_max_qpc[k] {
+            s.slot_max_qpc[k] = dev.abs();
+        }
+    }
+
+    if now_qpc >= s.stats_deadline {
         report_stats(s);
-        reset_stats(s, end_qpc);
+        reset_stats(s, now_qpc);
     }
 }
 
 fn reset_stats(s: &mut State, now_qpc: i64) {
-    s.gap_sum_qpc = 0;
-    s.gap_min_qpc = 0;
-    s.gap_max_qpc = 0;
     s.gap_count = 0;
+    s.gap_pos = 0;
+    s.sched_calls = 0;
+    s.sched_refused = 0;
+    s.sched_wait_qpc = 0;
+    s.ts_calls = 0;
+    s.ts_rebased = 0;
+    s.ts_clamped = 0;
+    s.frame_count = 0;
+    s.slot_count = [0; 6];
+    s.slot_signed_sum_qpc = [0; 6];
+    s.slot_abs_sum_qpc = [0; 6];
+    s.slot_late = [0; 6];
+    s.slot_max_qpc = [0; 6];
+    s.short_gaps = 0;
     s.stats_deadline = now_qpc + qpc_from_ns(s.freq, STATS_WINDOW_NS);
 }
 
-fn report_stats(s: &State) {
+fn report_stats(s: &mut State) {
     if s.gap_count <= 0 {
         return;
     }
     let fed = f64::from_bits(FED_FRAME_TIME_BITS.load(Relaxed));
     let period_ns = s.period_ns;
+    let target_ms = ms_from_qpc(s.freq, s.interval_qpc);
+    let count = s.gap_count as usize;
+    let Some(gaps) = crate::fgstats::summarize(&mut s.gap_us[..count], STATS_WINDOW_NS as f64 / 1e9, target_ms) else {
+        return;
+    };
+    let mult = s.last_multiplier.clamp(1, 6) as usize;
+    let gen_shown: u32 = (1..mult).map(|k| s.slot_count[k]).sum();
+    let gen_expected = s.frame_count * mult.saturating_sub(1) as u32;
+    let mut slots = String::new();
+    for k in 1..mult {
+        if s.slot_count[k] > 0 {
+            let n = i64::from(s.slot_count[k]);
+            let signed = ms_from_qpc(s.freq, s.slot_signed_sum_qpc[k] / n);
+            let mean = ms_from_qpc(s.freq, s.slot_abs_sum_qpc[k] / n);
+            slots.push_str(&format!(
+                " k{k} {:+.2}/abs {:.2}ms/{}late/max {:.2}",
+                signed,
+                mean,
+                s.slot_late[k],
+                ms_from_qpc(s.freq, s.slot_max_qpc[k])
+            ));
+        }
+    }
     tracing::info!(
-        "XeFG pacing: {}X, real frame {:.2} ms ({:.1} fps), target {:.2} ms/frame; gap {:.2} avg / {:.2} min / {:.2} max ms over {} frames; scheduler {} calls, {} refused, {:.2} ms avg inside; deadlines {} calls, {} rebased, {} clamped; render-est {:.2} ms, fed {:.2} ms",
+        "FG cadence: XeSS {}X, real frame {:.2} ms ({:.1} fps), target {:.2} ms/frame; {}; title frames {} (real {}, generated {} of {}); slot error signed/abs/late/max (late > half slot):{}; short gaps (< half slot) {}; scheduler {} calls, {} refused, {:.2} ms avg inside; deadlines {} calls, {} rebased, {} clamped; render-est {:.2} ms, fed {:.2} ms",
         s.last_multiplier,
         period_ns as f64 / 1_000_000.0,
         if period_ns > 0 { 1e9 / period_ns as f64 } else { 0.0 },
-        ms_from_qpc(s.freq, s.interval_qpc),
-        ms_from_qpc(s.freq, s.gap_sum_qpc / i64::from(s.gap_count)),
-        ms_from_qpc(s.freq, s.gap_min_qpc),
-        ms_from_qpc(s.freq, s.gap_max_qpc),
-        s.gap_count,
+        target_ms,
+        gaps.describe(),
+        s.frame_count,
+        s.slot_count[0],
+        gen_shown,
+        gen_expected,
+        slots,
+        s.short_gaps,
         s.sched_calls,
         s.sched_refused,
         if s.sched_calls > 0 { ms_from_qpc(s.freq, s.sched_wait_qpc / s.sched_calls) } else { 0.0 },
@@ -231,7 +375,7 @@ fn report_stats(s: &State) {
 }
 
 fn push_period(s: &mut State, ns: i64) {
-    if ns <= 0 {
+    if ns <= 0 || (stall_gap_filter() && ns > MAX_PERIOD_NS) {
         return;
     }
     s.samples[s.sample_pos as usize] = ns;
@@ -291,6 +435,27 @@ fn wait_until(freq: i64, target_qpc: i64) {
     }
 }
 
+/// When generated frame `index` (1..=`count`) of the burst that started at
+/// `burst_qpc` should go out. On time it is its own slot, `index` intervals
+/// after the burst start. Late (the provider's work ran past the slot), the
+/// frames left are spread evenly up to the last frame's slot instead of
+/// going out back to back: at 6x the slots are short, and one late frame
+/// would otherwise clump the rest of the burst behind it. Past the last slot
+/// they go out at once.
+fn slot_target(burst_qpc: i64, interval_qpc: i64, index: u64, count: u64, now_qpc: i64) -> i64 {
+    let index = index.clamp(1, count.max(1));
+    let ideal = burst_qpc + interval_qpc * index as i64;
+    if now_qpc <= ideal {
+        return ideal;
+    }
+    let end = burst_qpc + interval_qpc * count as i64;
+    if now_qpc >= end {
+        return now_qpc;
+    }
+    let left = (count - index + 1) as i64;
+    now_qpc + (end - now_qpc) / left
+}
+
 /// Wall-clock pacing fallback, used when the provider's scheduler is dormant.
 /// `index` is the frame's position in the burst (0 is the real frame, the loop
 /// presents 1..count-1) and `count` is the number of generated frames.
@@ -311,7 +476,6 @@ unsafe fn pace_frame(index: u64, count: u64) {
         if s.period_ns <= 0 || s.interval_qpc <= 0 {
             return;
         }
-        s.target_qpc = now + s.interval_qpc;
         if !s.logged_first_burst {
             s.logged_first_burst = true;
             tracing::info!(
@@ -321,12 +485,10 @@ unsafe fn pace_frame(index: u64, count: u64) {
                 (s.period_ns / multiplier) as f64 / 1_000_000.0,
             );
         }
-    } else {
-        if s.interval_qpc <= 0 {
-            return;
-        }
-        s.target_qpc += s.interval_qpc;
+    } else if s.interval_qpc <= 0 {
+        return;
     }
+    s.target_qpc = slot_target(s.last_burst_qpc, s.interval_qpc, index, count, now);
 
     // If a hitch has already put us a whole frame behind, give up on this
     // burst rather than stalling the present thread trying to catch up.
@@ -337,9 +499,6 @@ unsafe fn pace_frame(index: u64, count: u64) {
 
     wait_until(s.freq, s.target_qpc);
     s.paced_frames += 1;
-
-    let end = now_qpc();
-    unsafe { record_gap(s, end) };
 }
 
 /// Hands one generated frame to the provider's own scheduler.
@@ -395,7 +554,6 @@ unsafe fn schedule_frame(ctx: *mut c_void, burst: *const u8, index: u64) {
             median,
         );
     }
-    unsafe { record_gap(s, after) };
 }
 
 /// The provider's limiter already holds the burst's last frame back under
@@ -460,6 +618,7 @@ unsafe fn try_pace(ctx: *mut c_void, arg5: *mut c_void, arg6: *mut c_void, arg7:
     {
         let s = unsafe { &mut *state_ptr() };
         s.last_multiplier = count as i64 + 1;
+        s.pending_kind = index as u8;
     }
 
     let scheduler_live = unsafe { (*state_ptr()).sched_native.is_some() } && scheduler_usable(ctx);
@@ -524,7 +683,7 @@ unsafe extern "system" fn ts_detour(
             }
         }
         let native_out = unsafe { *out };
-        s.next_deadline_ns = native_out + i64::from(index) * (unit - native_unit);
+        s.next_deadline_ns = native_out + i64::from(index) * (unit - native_unit) + deadline_shift() * unit;
         s.burst_step_ns = unit;
         s.ts_rebased += 1;
     } else {
@@ -589,16 +748,29 @@ unsafe extern "system" fn present_detour_impl(
         (s.enabled, s.base, s.native_present)
     };
     if enabled {
+        unsafe { (*state_ptr()).pending_kind = 0xFF };
         if caller == base.wrapping_add(PACED_CALLER_RVA as usize) {
             unsafe { try_pace(ctx, arg5, arg6, arg7, false) };
         } else if caller == base.wrapping_add(LAST_FRAME_CALLER_RVA as usize) {
             unsafe { try_pace(ctx, arg5, arg6, arg7, true) };
+        } else {
+            // Any other caller of this thunk is the title's own picture.
+            unsafe { (*state_ptr()).pending_kind = 0 };
         }
     }
-    match native {
+    let result = match native {
         Some(f) => unsafe { f(ctx, a2, a3, a4, arg5, arg6, arg7) },
         None => 0,
+    };
+    if enabled {
+        let kind = unsafe { (*state_ptr()).pending_kind };
+        if kind != 0xFF {
+            let now = now_qpc();
+            let s = unsafe { &mut *state_ptr() };
+            note_picture(s, kind, now);
+        }
     }
+    result
 }
 
 fn write_verified(dst: *mut u8, bytes: &[u8]) -> bool {
@@ -653,12 +825,18 @@ fn now_qpc() -> i64 {
     v
 }
 
+// In i128: a gap of a few hours (a paused or minimised game) times 1e9
+// overflows i64 and would wrap into a bogus period.
 fn ns_from_qpc(freq: i64, delta: i64) -> i64 {
-    if freq > 0 { (delta * 1_000_000_000i64) / freq } else { 0 }
+    if freq > 0 { saturate(i128::from(delta) * 1_000_000_000 / i128::from(freq)) } else { 0 }
 }
 
 fn qpc_from_ns(freq: i64, ns: i64) -> i64 {
-    if freq > 0 { (ns * freq) / 1_000_000_000i64 } else { 0 }
+    if freq > 0 { saturate(i128::from(ns) * i128::from(freq) / 1_000_000_000) } else { 0 }
+}
+
+fn saturate(v: i128) -> i64 {
+    v.clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64
 }
 
 fn ms_from_qpc(freq: i64, qpc: i64) -> f64 {
@@ -720,7 +898,9 @@ pub(crate) fn install(module: *mut c_void) -> bool {
         // wall clock fallback paces the frames instead.
         let sched_ok = std::slice::from_raw_parts(base.add(SCHED_THUNK_RVA as usize), THUNK_SIZE)
             == SCHED_THUNK_EXPECTED.as_slice();
-        if sched_ok {
+        if sched_ok && !use_provider_scheduler() {
+            tracing::info!("XeFG pacing: provider scheduler skipped (LARP_XESS_FG_SCHED=0); every frame of a burst paced by the wall clock");
+        } else if sched_ok {
             s.sched_native = Some(std::mem::transmute::<*const c_void, SchedFn>(
                 base.add(SCHED_FN_RVA as usize).cast(),
             ));
@@ -743,8 +923,9 @@ pub(crate) fn install(module: *mut c_void) -> bool {
                 ts_detour as *const () as *const c_void,
             ) {
                 tracing::info!(
-                    "XeFG pacing: deadlines come from the burst's own frame interval (thunk {:#x})",
+                    "XeFG pacing: deadlines come from the burst's own frame interval (thunk {:#x}), deadline shift {} slot(s)",
                     TIMESTAMP_THUNK_RVA,
+                    deadline_shift(),
                 );
             } else {
                 s.ts_native = None;
@@ -847,6 +1028,47 @@ mod tests {
         let freq = 10_000_000i64;
         assert_eq!(ns_from_qpc(freq, 100), 10_000);
         assert_eq!(qpc_from_ns(freq, 10_000), 100);
+    }
+
+    #[test]
+    fn qpc_conversions_do_not_overflow_long_gaps() {
+        let freq = 10_000_000i64;
+        // Ten hours of counter ticks.
+        let ten_hours = 36_000 * freq;
+        assert_eq!(ns_from_qpc(freq, ten_hours), 36_000_000_000_000);
+        assert_eq!(qpc_from_ns(freq, 36_000_000_000_000), ten_hours);
+    }
+
+    #[test]
+    fn stall_periods_are_not_samples() {
+        let mut s = State::new();
+        push_period(&mut s, 16_000_000);
+        push_period(&mut s, MAX_PERIOD_NS + 1);
+        assert_eq!(s.sample_count, 1);
+        assert_eq!(s.period_ns, 16_000_000);
+    }
+
+    #[test]
+    fn on_time_frames_take_their_slots() {
+        // 6x: 5 generated frames, 1000-tick interval.
+        for index in 1..=5 {
+            assert_eq!(slot_target(0, 1000, index, 5, 0), 1000 * index as i64);
+        }
+    }
+
+    #[test]
+    fn late_frames_spread_up_to_the_last_slot() {
+        // Frame 2 is due at 2000 but it is 3000: frames 2..=5 share 3000..5000.
+        assert_eq!(slot_target(0, 1000, 2, 5, 3000), 3500);
+        // Then frame 3, due at 3000, comes at 3500: 3..=5 share 3500..5000.
+        assert_eq!(slot_target(0, 1000, 3, 5, 3500), 4000);
+        // The last frame keeps its own slot.
+        assert_eq!(slot_target(0, 1000, 5, 5, 4500), 5000);
+    }
+
+    #[test]
+    fn frames_past_the_last_slot_go_out_at_once() {
+        assert_eq!(slot_target(0, 1000, 3, 5, 6000), 6000);
     }
 }
 

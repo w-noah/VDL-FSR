@@ -98,7 +98,7 @@ impl Target {
             Target::Reflex => Some("on"),
             Target::FrameWarp => Some("off"),
             Target::FrameGeneration => Some("off"),
-            Target::FrameGenerator => Some("fsr4"),
+            Target::FrameGenerator => Some("xess"),
             Target::TextureDetail => Some("full"),
             Target::FirstPerson => Some("off"),
             Target::FirstPersonFov => Some("game"),
@@ -464,7 +464,7 @@ pub const SETTINGS: &[Setting] = &[
         // target interval and the game timer's least step from it at
         // every apply.
         target: field(0x660, Kind::U32),
-        choices: &[c("20", 20.0), c("30", 30.0), c("40", 40.0), c("60", 60.0)],
+        choices: &[c("20", 20.0), c("30", 30.0), c("40", 40.0), c("60", 60.0), c("120", 120.0)],
         when: When::Now,
         env: Some("LARP_FRAME_RATE"),
     },

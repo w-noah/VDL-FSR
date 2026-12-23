@@ -3456,6 +3456,7 @@ impl<'a> Lower<'a> {
         s.inputs = x.inputs.clone();
         s.outputs = x.outputs.clone();
         let quad_mask = s.pixel && QUAD_MASK.get();
+        s.quad_mask = quad_mask;
         if quad_mask && !s.inputs.iter().any(|e| e.kind == 3) {
             // (in a row of its own after the program's)
             let row = s.inputs.iter().filter_map(|e| e.row).map(|r| r + 1).max().unwrap_or(0);
@@ -6386,11 +6387,34 @@ impl<'a> Lower<'a> {
         if self.same_fsrc(inst, 0, 1) {
             return self.s.m.bin(c, Bin::Mul, a, a);
         }
-        let fast = super::shader_opt() & super::FAST_MUL_LEGACY != 0
-            && !self.has_class_check
-            && !self.s.m.may_be_non_finite(a, 3)
-            && !self.s.m.may_be_non_finite(b, 3);
-        legacy_product(&mut self.s.m, c, a, b, fast)
+        let fast_mul = super::shader_opt() & super::FAST_MUL_LEGACY != 0;
+        let a_non_fin = self.s.m.may_be_non_finite(a, 3);
+        let b_non_fin = self.s.m.may_be_non_finite(b, 3);
+        let host = fast_mul && !a_non_fin && !b_non_fin;
+        let fast = host && !self.has_class_check;
+        if fast {
+            return self.s.m.bin(c, Bin::Mul, a, b);
+        }
+        // When exactly one factor is finite (cannot be ±Inf/NaN) and there are
+        // no float class checks, `finite * ±0.0` is already `±0.0`, so only
+        // `finite == 0.0` can collide with a non-finite partner (`0 * Inf`).
+        if fast_mul && !self.has_class_check && (a_non_fin != b_non_fin) {
+            let finite_op = if !a_non_fin { a } else { b };
+            let product = self.s.m.bin(c, Bin::Mul, a, b);
+            if self.s.m.float_k(finite_op).is_some_and(|k| k.is_finite() && k != 0.0) {
+                return product;
+            }
+            let zero = self.s.m.f32(0);
+            let z = self.s.m.cmp(c, pred::OEQ, finite_op, zero);
+            return self.s.m.select(c, z, zero, product);
+        }
+        let product = legacy_product(&mut self.s.m, c, a, b, fast);
+        // A class check somewhere keeps the exact form here; the clean-up
+        // takes the host multiply where no check reads the product.
+        if host && !fast && super::shader_opt() & super::CLASS_CONE_MUL != 0 {
+            self.s.m.note_class_product(product);
+        }
+        product
     }
 
     // ---- lane booleans ----
@@ -13469,6 +13493,7 @@ impl<'a> Lower<'a> {
                     self.as_int(x)
                 };
                 let mask = self.src(inst, 1)?;
+                self.s.m.note_class_input(x);
                 emit_float_class(&mut self.s, c, x, mask, f16, native)
             }
             "f32" | "f16" => {
@@ -17264,5 +17289,17 @@ mod user_zero_tests {
         assert!(user_zero_for(true, HwStage::Vs));
         assert!(!user_zero_for(true, HwStage::Cs));
         assert!(!user_zero_for(false, HwStage::Ps));
+    }
+}
+
+pub(crate) fn env_switch_on(name: &str) -> bool {
+    env_switch_value(std::env::var(name).ok().as_deref())
+}
+
+/// [`env_switch_on`] of a variable's value (`None`: not set).
+pub(crate) fn env_switch_value(value: Option<&str>) -> bool {
+    match value.map(str::trim) {
+        Some(s) => !(s == "0" || s.eq_ignore_ascii_case("off") || s.eq_ignore_ascii_case("false")),
+        None => true,
     }
 }

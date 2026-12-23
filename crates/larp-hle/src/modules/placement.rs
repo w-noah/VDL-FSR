@@ -343,6 +343,15 @@ fn bound_to() -> Option<usize> {
     *BOUND.get_or_init(|| if mode() == Mode::Fast { chosen() } else { None })
 }
 
+/// Effective logical processor count available to title and frame threads
+/// (the bound P-core / L3-domain pool when fast or primary mode binds, else total
+/// logical processors).
+pub fn effective_frame_threads() -> usize {
+    bound_to()
+        .map(|m| m.count_ones() as usize)
+        .unwrap_or_else(|| std::thread::available_parallelism().map_or(8, |n| n.get()))
+}
+
 fn chosen() -> Option<usize> {
     let process = host!("kernel32.dll", "GetCurrentProcess": extern "system" fn() -> *mut c_void)();
     let get = host!("kernel32.dll", "GetProcessAffinityMask": extern "system" fn(*mut c_void, *mut usize, *mut usize) -> i32);

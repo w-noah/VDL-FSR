@@ -306,6 +306,22 @@ pub(crate) struct Module {
     allow_fmad_contract: bool,
     /// Pixel blocks where the lowerer proved the quad executes together.
     whole_quad: HashSet<usize>,
+    /// Pixel stage (set by `Shader::new(true)`).
+    pixel_stage: bool,
+    /// `LARP_GFX_REG_OPT` as this module takes it (`None`: as the
+    /// environment says); tests set it both ways.
+    gfx_reg: Option<bool>,
+    /// Cached wave-uniformity mode `(strict, nvidia)`.
+    wave_uniform: Option<(bool, bool)>,
+    /// Legacy products made in their exact form (`0 x anything = 0`) only
+    /// because the program holds a float class check somewhere: the select
+    /// of each ([`Self::note_class_product`], `opt`'s
+    /// `relax_class_products`).
+    class_products: Vec<u32>,
+    /// The values the program's float class checks test
+    /// ([`Self::note_class_input`]): a check on the bits is integer code, which
+    /// [`Self::strict_fp_insts`] does not see.
+    class_inputs: Vec<V>,
 }
 
 impl Module {
@@ -480,6 +496,16 @@ impl Module {
         self.fast_fp = on;
     }
 
+    /// Records that this module is a pixel shader's.
+    pub fn set_pixel_stage(&mut self) {
+        self.pixel_stage = true;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_gfx_reg(&mut self, on: bool) {
+        self.gfx_reg = Some(on);
+    }
+
     /// Marks output signature IDs whose backward dataflow cone must stay
     /// strictly IEEE-exact (no LLVM `fast` flags and no `FMad` contraction).
     pub fn set_strict_outputs(&mut self, ids: Vec<u32>) {
@@ -632,6 +658,55 @@ impl Module {
             });
         }
         strict
+    }
+
+    /// `select` is the select of an exact legacy product whose factors pass
+    /// the host-multiply test, made exact only for a float class check
+    /// elsewhere in the program: [`Module::optimise`] takes the plain product
+    /// for it where no class check (or strict output) reads it.
+    pub fn note_class_product(&mut self, select: V) {
+        if let V::Inst(i) = select {
+            self.class_products.push(i);
+        }
+    }
+
+    /// `v` is tested by a float class check of the program.
+    pub fn note_class_input(&mut self, v: V) {
+        self.class_inputs.push(v);
+    }
+
+    /// Marks in `cone` every instruction `seeds` are computed from, through
+    /// joins, and through the program's stores once a load is among them
+    /// (as [`Self::strict_fp_insts`] follows its seeds).
+    pub(super) fn backward_cone(&self, seeds: &[V], cone: &mut [bool]) {
+        let mut work: Vec<u32> = Vec::new();
+        let mark = |v: V, cone: &mut [bool], work: &mut Vec<u32>| {
+            if let V::Inst(idx) = v
+                && !cone[idx as usize]
+            {
+                cone[idx as usize] = true;
+                work.push(idx);
+            }
+        };
+        for &v in seeds {
+            mark(v, cone, &mut work);
+        }
+        let mut seeded_stores = false;
+        while let Some(i) = work.pop() {
+            if matches!(self.insts[i as usize].op, Op::Load(..)) && !seeded_stores {
+                seeded_stores = true;
+                for blk in &self.blocks {
+                    for &s in &blk.body {
+                        if let Op::Store(_, val) = self.insts[s as usize].op {
+                            mark(val, cone, &mut work);
+                        }
+                    }
+                }
+            }
+            for_each_operand(&self.insts[i as usize].op, |v| {
+                mark(v, cone, &mut work);
+            });
+        }
     }
 
     pub fn mark_whole_quad(&mut self, block: usize) {

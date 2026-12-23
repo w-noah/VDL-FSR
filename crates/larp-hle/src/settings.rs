@@ -494,7 +494,7 @@ pub fn load(path: PathBuf) {
     for o in &opts {
         ours(o.def.target, o.written());
         if o.def.key == "frame_rate" {
-            larp_gpu::frame::configure_fps(o.written().map(|v| v.round() as u32));
+            larp_gpu::frame::set_fps_cap(o.written().map(|v| v.round() as u32));
         }
     }
     install(path, file, opts);
@@ -1212,6 +1212,7 @@ pub unsafe fn asking(manager: usize) {
         };
         o.running = pick;
         if o.def.key == "frame_rate" {
+            larp_gpu::frame::set_fps_cap(o.written().map(|v| v.round() as u32));
             live_frame_rate = Some((o.written(), o.title));
         }
         if o.def.target == Target::DrawScale {
@@ -1238,14 +1239,10 @@ pub unsafe fn asking(manager: usize) {
     }
     QUEUED.store(false, Ordering::Release);
     drop(guard);
-    // Clearing the cap also clears the clock override when the title has
-    // supplied no value to write back to its settings block.
-    if let Some((configured, title)) = live_frame_rate {
-        if let Some(fps) = configured {
-            larp_gpu::frame::apply_live_fps(Some(fps.round() as u32));
-        } else {
-            larp_gpu::frame::restore_title_fps(title.map(|v| v.round() as u32));
-        }
+    // Clearing the cap also clears the clock override; the title's own value
+    // then takes over through its next SetFrameIntervalX.
+    if let Some((configured, _title)) = live_frame_rate {
+        larp_gpu::frame::apply_live_fps(configured.map(|v| v.round() as u32));
     }
     if given.is_empty() {
         return;

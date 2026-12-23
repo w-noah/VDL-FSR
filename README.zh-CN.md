@@ -2,7 +2,7 @@
 
 [English](README.md) · **简体中文**
 
-[![Platform: Windows x64](https://img.shields.io/badge/platform-Windows%20x64-blue)](#requirements) [![GPU: AMD Radeon](https://img.shields.io/badge/GPU-AMD%20Radeon-red)](#requirements) [![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-green)](LICENSE) [![Release: v0.5.0p4](https://img.shields.io/badge/release-v0.5.0-p4-orange)](../../releases)
+[![Platform: Windows x64](https://img.shields.io/badge/platform-Windows%20x64-blue)](#requirements) [![GPU: AMD Radeon](https://img.shields.io/badge/GPU-AMD%20Radeon-red)](#requirements) [![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-green)](LICENSE) [![Release: v0.6.1](https://img.shields.io/badge/release-v0.6.1-orange)](../../releases)
 
 > VDL-FSR 是 VODKA / LARP 兼容层的 AMD 下游迭代版本，也是 VDK 系列迭代分支之一，同时是首个原生内置 XeSS 多帧生成的分支——相关实现已联合提交至 VDK-RDNA 分支作者，在兼容层内直接解锁 2× / 3× / 4× / 6× 帧生成，而非通过 OptiScaler 或外部 DLL 注入。
 >
@@ -34,7 +34,7 @@
 
 ## 快速开始
 
-1. 从 [最新 Release](../../releases/latest) 下载 **`VDL-FSR-0.5.0p4-win64.zip`**，解压到游戏目录之外的独立文件夹。
+1. 从 [最新 Release](../../releases/latest) 下载 **`VDL-FSR-0.6.1-win64.zip`**，解压到游戏目录之外的独立文件夹。
 2. 运行 **`vdl-fsr-launcher.exe`**。
 3. 选择游戏目录（包含 `MicrosoftGame.config` 的文件夹）以及需要的 VDL-FSR 核心。
 4. 打开启动器 **运行库** 页，安装或导入所需运行库：

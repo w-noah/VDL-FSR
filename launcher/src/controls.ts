@@ -471,6 +471,7 @@ export const segmentedTitleControls: Record<string, SegmentedOption[]> = {
     { value: '30', label: '30' },
     { value: '40', label: '40' },
     { value: '60', label: '60' },
+    { value: '120', label: '120' },
   ],
   upscaler: [
     // VDL: automatic only. The legacy FSR 4 / FSR 3 values still display as

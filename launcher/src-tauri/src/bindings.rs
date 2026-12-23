@@ -181,7 +181,7 @@ impl Default for Bindings {
             menu_mouse: true,
             prompts: "auto".to_owned(),
             keyboard_driving: true,
-            vehicle_auto_center: "auto".to_owned(),
+            vehicle_auto_center: "on".to_owned(),
             native_actions: true,
             auto_pad_layout: true,
             wheel_weapon_switch: true,
@@ -910,7 +910,7 @@ mod tests {
         let text = format_ini(&def);
         assert!(text.contains("Prompts = auto"));
         assert!(text.contains("KeyboardDriving = 1"));
-        assert!(text.contains("VehicleAutoCenter = auto"));
+        assert!(text.contains("VehicleAutoCenter = on"));
         assert!(text.contains("NativeActions = 1"));
         assert!(text.contains("AutoPadLayout = 1"));
         assert!(text.contains("WheelWeaponSwitch = 1"));

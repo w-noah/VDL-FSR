@@ -404,7 +404,7 @@ impl PromptMode {
 }
 
 /// Vehicle controls settings (`crate::vehicle`), from `bindings.ini`:
-/// `KeyboardDriving` (default 1) and `VehicleAutoCenter` (`auto` / `off` / `on`, default `auto`).
+/// `KeyboardDriving` (default 1) and `VehicleAutoCenter` (`auto` / `off` / `on`, default `on`).
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct VehicleSettings {
     pub keyboard_driving: bool,
@@ -413,7 +413,7 @@ pub(crate) struct VehicleSettings {
 
 impl Default for VehicleSettings {
     fn default() -> Self {
-        Self { keyboard_driving: true, auto_center: AutoCenterMode::Auto }
+        Self { keyboard_driving: true, auto_center: AutoCenterMode::On }
     }
 }
 
@@ -516,7 +516,7 @@ Prompts = auto
 # Set to 0 when your on-foot bindings already match the game controller layout.
 AutoPadLayout = 1
 KeyboardDriving = 1
-VehicleAutoCenter = auto
+VehicleAutoCenter = on
 NativeActions = 1
 WheelWeaponSwitch = 1
 Headlights = H
@@ -4957,7 +4957,7 @@ mod tests {
         }
         let parsed = parse(DEFAULT_BINDINGS_INI).expect("DEFAULT_BINDINGS_INI must parse");
         assert!(parsed.vehicle.keyboard_driving);
-        assert_eq!(parsed.vehicle.auto_center, AutoCenterMode::Auto);
+        assert_eq!(parsed.vehicle.auto_center, AutoCenterMode::On);
         assert_eq!(parsed.sprint_mode, SprintMode::TapA);
         assert!(parsed.sprint.is_empty());
         assert_eq!(parsed.focus, vec![0x14, 5]);

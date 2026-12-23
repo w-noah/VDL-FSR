@@ -247,6 +247,18 @@ const FAST_MUL_LEGACY: u32 = 256;
 /// emulations.
 pub(crate) const FAST_FP: u32 = 512;
 
+/// In a program with a float class check, keep the exact legacy multiply
+/// only where a class check, an ordered or unordered compare, or a strict
+/// output can read the product (its backward cone), and take the host
+/// multiply elsewhere as programs without a check do.
+///
+/// Off in 0.6.0p1: taking the host multiply turns the exact legacy product's
+/// `+0` (`0 * -x`) into `-0`, and the cone does not see every use where the
+/// sign of zero is observable (reciprocal/rsqrt, or the value stored for
+/// another pass). On an RX 9070 that left dark soft smears beside wires and
+/// poles in the GI output. `LARP_SHADER_OPT` cannot turn it back on.
+pub(crate) const CLASS_CONE_MUL: u32 = 16384;
+
 /// The lowering and clean-up passes that run before DXIL is written.
 /// `LARP_SHADER_OPT`:
 /// - unset: every pass.
@@ -286,7 +298,7 @@ pub fn shader_opt() -> u32 {
         (parse_shader_opt(value.as_deref()), asked)
     });
     if !asked && amd_strict_fp() {
-        passes & !FAST_MUL_LEGACY
+        passes & !(FAST_MUL_LEGACY | CLASS_CONE_MUL)
     } else {
         passes
     }

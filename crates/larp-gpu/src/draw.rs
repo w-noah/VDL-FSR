@@ -7776,6 +7776,17 @@ impl State {
             .and_then(|stage| crate::indirect::bounded(stage.shader.hash.as_str()));
         let parts = based
             .filter(|_| exempt.is_none() && has_host_signature(DISPATCH, crate::indirect::PART_BYTES as u32));
+        // Distant windows (#4360): their culling dispatch wrote both the
+        // arguments and what the shaders read. Ahead of the refresh, any
+        // rectangle expansion and the fetch; `wait` bumps the indirect epoch,
+        // so nothing cached from before it is reused.
+        let distant_windows = p
+            .stages
+            .iter()
+            .any(|s| s.shader.stage == "pixel" && s.shader.hash.eq_ignore_ascii_case("a09dcf112c9345a7"));
+        if distant_windows && window_fence_enabled() {
+            crate::barriers::wait(list, crate::barriers::Wait::WindowMask);
+        }
         let (clamped, at, exec_kind, exec_stride) = {
             args.refresh(list, arguments, len, Ask::sized(Who::Indirect, len));
             if let Some((s, at)) = &counter {
@@ -7829,8 +7840,12 @@ impl State {
                 }
             } else if parts.is_some() {
                 ran_compute = true;
-                crate::indirect::bound_split(list, (&args.buffer, offset))
-                    .map(|(b, o)| (Some(b), o, kind, stride))
+                crate::indirect::bound_split(
+                    list,
+                    (&args.buffer, offset),
+                    p.stages.first().map_or("", |s| s.shader.hash.as_str()),
+                )
+                .map(|(b, o)| (Some(b), o, kind, stride))
             } else if kind == DISPATCH
                 && max != 0
                 && crate::indirect::guard_enabled()
@@ -8714,9 +8729,32 @@ pub(crate) fn depth_bounds(list: &HostList, min: f32, max: f32) {
     }
 }
 
+fn window_fence_setting(value: Option<&str>) -> bool {
+    value.map(str::trim) != Some("0")
+}
+
+/// `LARP_WINDOW_FENCE=0` leaves the distant windows to the title's barriers.
+#[cold]
+fn window_fence_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = window_fence_setting(std::env::var("LARP_WINDOW_FENCE").ok().as_deref());
+        tracing::info!(on, "distant windows: barrier before their indirect draws (LARP_WINDOW_FENCE)");
+        on
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn window_fence_defaults_on_and_zero_disables_it() {
+        assert!(window_fence_setting(None));
+        assert!(window_fence_setting(Some("1")));
+        assert!(!window_fence_setting(Some("0")));
+        assert!(!window_fence_setting(Some(" 0 ")));
+    }
 
     #[test]
     fn forgetting_a_heap_drops_only_that_heaps_picks() {

@@ -88,9 +88,9 @@ pub enum AutoCenterMode {
     /// Never auto-center the vehicle camera.
     Off = 0,
     /// Hold the vehicle camera free for 1.5 s after mouse motion (GTA V PC feel).
-    #[default]
     Auto = 1,
-    /// Stock console auto-center behavior.
+    /// Stock console auto-center behavior (the game default).
+    #[default]
     On = 2,
 }
 
@@ -136,7 +136,7 @@ static BASE: AtomicUsize = AtomicUsize::new(0);
 static AC_AFTER: AtomicUsize = AtomicUsize::new(0);
 static AC_HOOKED: AtomicBool = AtomicBool::new(false);
 static KEYBOARD_DRIVING: AtomicBool = AtomicBool::new(false);
-static AUTO_CENTER_MODE: AtomicU8 = AtomicU8::new(AutoCenterMode::Auto as u8);
+static AUTO_CENTER_MODE: AtomicU8 = AtomicU8::new(AutoCenterMode::On as u8);
 static LAST_MOUSE_MOVE_US: AtomicU64 = AtomicU64::new(0);
 static START: LazyLock<Instant> = LazyLock::new(Instant::now);
 

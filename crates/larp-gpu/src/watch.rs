@@ -1225,20 +1225,199 @@ fn lock_block_stripe_list(stripes: &mut Vec<usize>) -> Vec<std::sync::MutexGuard
         .collect()
 }
 
+// A 48-bit byte address has 32 bits of block number. Split them 9/9/14:
+// one root, sparse directories and 2 KiB leaves, each covering 1 GiB.
+// GUARDS supplies synchronization. Single-bit removal retains leaves for
+// re-arming in the VEH. Range removal reclaims them on remap.
+const FANOUT: usize = 512;
+const LEAF_PAGES: usize = 1 << 14;
+const DIR_PAGES: usize = FANOUT * LEAF_PAGES;
+const PAGE_LIMIT: usize = FANOUT * DIR_PAGES;
+type PageLeaf = [u64; LEAF_PAGES / 64];
+type PageDirectory = [Option<Box<PageLeaf>>; FANOUT];
+
+struct PageBits {
+    roots: [Option<Box<PageDirectory>>; FANOUT],
+    len: usize,
+}
+
+impl PageBits {
+    const fn new() -> Self {
+        Self { roots: [const { None }; FANOUT], len: 0 }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    #[inline]
+    fn leaf(&self, page: usize) -> Option<&PageLeaf> {
+        let dir = self.roots.get(page / DIR_PAGES)?.as_ref()?;
+        dir[page / LEAF_PAGES % FANOUT].as_deref()
+    }
+
+    #[inline]
+    fn contains(&self, &page: &usize) -> bool {
+        self.leaf(page).is_some_and(|leaf| leaf[page % LEAF_PAGES / 64] & (1 << (page % 64)) != 0)
+    }
+
+    #[inline]
+    fn insert(&mut self, page: usize) {
+        let Some(root) = self.roots.get_mut(page / DIR_PAGES) else { return };
+        let dir = root.get_or_insert_with(|| Box::new([const { None }; FANOUT]));
+        let leaf = dir[page / LEAF_PAGES % FANOUT].get_or_insert_with(|| Box::new([0; LEAF_PAGES / 64]));
+        let word = &mut leaf[page % LEAF_PAGES / 64];
+        let mask = 1 << (page % 64);
+        self.len += usize::from(*word & mask == 0);
+        *word |= mask;
+    }
+
+    #[inline]
+    fn remove(&mut self, &page: &usize) -> bool {
+        let Some(Some(dir)) = self.roots.get_mut(page / DIR_PAGES) else { return false };
+        let Some(leaf) = &mut dir[page / LEAF_PAGES % FANOUT] else { return false };
+        let word = &mut leaf[page % LEAF_PAGES / 64];
+        let mask = 1 << (page % 64);
+        let had = *word & mask != 0;
+        *word &= !mask;
+        self.len -= usize::from(had);
+        had
+    }
+
+    // Half-open spans cut at a directory, leaf or word boundary. Never
+    // fold out-of-range probes (e.g. read_only_why) onto a valid address.
+    #[inline]
+    fn spans(first: usize, last: usize, width: usize) -> impl Iterator<Item = (usize, usize)> {
+        (first / width..last.min(PAGE_LIMIT).div_ceil(width))
+            .map(move |i| (first.max(i * width), last.min((i + 1) * width)))
+    }
+
+    #[inline]
+    fn words(first: usize, last: usize) -> impl Iterator<Item = (usize, u64)> {
+        Self::spans(first, last, 64).map(|(lo, hi)| {
+            let mask = (u64::MAX << (lo % 64)) & (u64::MAX >> (63 - (hi - 1) % 64));
+            (lo % LEAF_PAGES / 64, mask)
+        })
+    }
+
+    fn insert_range(&mut self, first: usize, last: usize) {
+        if first >= last {
+            return;
+        }
+        for (a, b) in Self::spans(first, last, DIR_PAGES) {
+            let dir = self.roots[a / DIR_PAGES].get_or_insert_with(|| Box::new([const { None }; FANOUT]));
+            for (lo, hi) in Self::spans(a, b, LEAF_PAGES) {
+                let leaf = dir[lo / LEAF_PAGES % FANOUT].get_or_insert_with(|| Box::new([0; LEAF_PAGES / 64]));
+                for (i, mask) in Self::words(lo, hi) {
+                    self.len += (mask & !leaf[i]).count_ones() as usize;
+                    leaf[i] |= mask;
+                }
+            }
+        }
+    }
+
+    fn all(&self, first: usize, last: usize) -> bool {
+        if first >= last {
+            return true;
+        }
+        if last > PAGE_LIMIT || last - first > self.len {
+            return false;
+        }
+        Self::spans(first, last, LEAF_PAGES).all(|(lo, hi)| {
+            self.leaf(lo).is_some_and(|leaf| Self::words(lo, hi).all(|(i, mask)| leaf[i] & mask == mask))
+        })
+    }
+
+    fn any(&self, first: usize, last: usize) -> bool {
+        self.visit(first, last, |_, _| true)
+    }
+
+    // Visit only nonempty words in address order, stopping on the first hit.
+    fn visit(&self, first: usize, last: usize, mut hit: impl FnMut(usize, u64) -> bool) -> bool {
+        if first >= last || self.is_empty() {
+            return false;
+        }
+        for (a, b) in Self::spans(first, last, DIR_PAGES) {
+            let Some(dir) = &self.roots[a / DIR_PAGES] else { continue };
+            for (lo, hi) in Self::spans(a, b, LEAF_PAGES) {
+                let Some(leaf) = &dir[lo / LEAF_PAGES % FANOUT] else { continue };
+                for (i, mask) in Self::words(lo, hi) {
+                    let bits = leaf[i] & mask;
+                    if bits != 0 && hit(lo / LEAF_PAGES * LEAF_PAGES + i * 64, bits) {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    fn for_each(&self, first: usize, last: usize, mut f: impl FnMut(usize)) {
+        self.visit(first, last, |base, bits| {
+            Self::each_bit(base, bits, &mut f);
+            false
+        });
+    }
+
+    fn each_bit(base: usize, mut bits: u64, mut f: impl FnMut(usize)) {
+        while bits != 0 {
+            f(base + bits.trailing_zeros() as usize);
+            bits &= bits - 1;
+        }
+    }
+
+    fn clear_range(&mut self, first: usize, last: usize) {
+        self.take_words(first, last, |_, _| {});
+    }
+
+    #[cfg(test)]
+    fn drain(&mut self, first: usize, last: usize, mut f: impl FnMut(usize)) {
+        self.take_words(first, last, |base, bits| Self::each_bit(base, bits, &mut f));
+    }
+
+    fn take_words(&mut self, first: usize, last: usize, mut take: impl FnMut(usize, u64)) {
+        // A fault can have cleared the last bit before the remap.
+        if first >= last {
+            return;
+        }
+        for (a, b) in Self::spans(first, last, DIR_PAGES) {
+            let root = &mut self.roots[a / DIR_PAGES];
+            let Some(dir) = root else { continue };
+            let mut pruned = false;
+            for (lo, hi) in Self::spans(a, b, LEAF_PAGES) {
+                let slot = &mut dir[lo / LEAF_PAGES % FANOUT];
+                let Some(leaf) = slot else { continue };
+                for (i, mask) in Self::words(lo, hi) {
+                    let bits = leaf[i] & mask;
+                    leaf[i] &= !mask;
+                    self.len -= bits.count_ones() as usize;
+                    take(lo / LEAF_PAGES * LEAF_PAGES + i * 64, bits);
+                }
+                if leaf.iter().all(|&word| word == 0) {
+                    *slot = None;
+                    pruned = true;
+                }
+            }
+            if pruned && dir.iter().all(Option::is_none) {
+                *root = None;
+            }
+        }
+    }
+}
+
 struct Guards {
     /// Blocks we made read-only.
-    protected: BTreeSet<usize>,
+    protected: PageBits,
     /// Of those, the ones not written since a copy took them.
-    clean: BTreeSet<usize>,
+    clean: PageBits,
     /// Blocks already copied as zeros. While they remain wholly uncommitted,
     /// the copy can skip hundreds of MB of failing kernel reads per world frame.
-    absent: BTreeSet<usize>,
-    /// Disjoint `[lo, hi)` block intervals already covered by guards; cleared
-    /// on remap by [`unguarded`].
-    covered: BTreeMap<usize, usize>,
+    absent: PageBits,
+    /// Blocks already covered by guards, cleared on remap by [`unguarded`].
+    covered: PageBits,
     /// Blocks in `covered` that are open/dirty (not in `clean` and not in `absent`),
     /// so covered fast paths walk only dirty blocks.
-    dirty: BTreeSet<usize>,
+    dirty: PageBits,
     /// Incremented whenever [`unguarded`] invalidates covered ranges.
     remap_epoch: u64,
     /// Other addresses of guarded blocks' bytes, made read-only with them:
@@ -1253,7 +1432,7 @@ struct Guards {
     alias_of: BTreeMap<usize, BTreeSet<usize>>,
     /// Blocks found to be view memory by a guarding,
     /// kept until the runtime maps or unmaps them ([`title_memory_remapped`]).
-    views: BTreeSet<usize>,
+    views: PageBits,
     /// When each guarded block was last made read-only, kept only with
     /// [`hot`] on: a write fault soon after makes the block hot.
     guarded_at: BTreeMap<usize, std::time::Instant>,
@@ -1264,73 +1443,17 @@ struct Guards {
 impl Guards {
     /// Whether every block in `[first, last)` lies within a covered interval.
     fn is_covered(&self, first: usize, last: usize) -> bool {
-        if first >= last {
-            return true;
+        if last == first + 1 {
+            self.covered.contains(&first)
+        } else {
+            self.covered.all(first, last)
         }
-        self.covered
-            .range(..=first)
-            .next_back()
-            .is_some_and(|(_, &hi)| hi >= last)
-    }
-
-    /// Records `[first, last)` in `covered`, coalescing overlapping or adjacent intervals.
-    fn mark_covered(&mut self, first: usize, last: usize) {
-        use std::ops::Bound::{Excluded, Included};
-        if first >= last {
-            return;
-        }
-        let mut lo = first;
-        let mut hi = last;
-        let mut to_remove = Vec::new();
-        if let Some((&k, &v)) = self.covered.range(..=first).next_back()
-            && v >= first
-        {
-            lo = k;
-            hi = hi.max(v);
-            to_remove.push(k);
-        }
-        for (&k, &v) in self.covered.range((Excluded(first), Included(last))) {
-            hi = hi.max(v);
-            to_remove.push(k);
-        }
-        for k in to_remove {
-            self.covered.remove(&k);
-        }
-        self.covered.insert(lo, hi);
     }
 
     /// Subtracts `[first, last)` from `covered` and clears `dirty` entries in that span.
     fn uncover(&mut self, first: usize, last: usize) {
-        if first >= last {
-            return;
-        }
-        let dirty: Vec<usize> = self.dirty.range(first..last).copied().collect();
-        for b in dirty {
-            self.dirty.remove(&b);
-        }
-        let mut to_remove = Vec::new();
-        let mut to_insert = Vec::new();
-        if let Some((&k, &v)) = self.covered.range(..first).next_back()
-            && v > first
-        {
-            to_remove.push(k);
-            to_insert.push((k, first));
-            if v > last {
-                to_insert.push((last, v));
-            }
-        }
-        for (&k, &v) in self.covered.range(first..last) {
-            to_remove.push(k);
-            if v > last {
-                to_insert.push((last, v));
-            }
-        }
-        for k in to_remove {
-            self.covered.remove(&k);
-        }
-        for (k, v) in to_insert {
-            self.covered.insert(k, v);
-        }
+        self.dirty.clear_range(first, last);
+        self.covered.clear_range(first, last);
     }
 }
 
@@ -1363,15 +1486,15 @@ fn hot() -> Option<std::time::Duration> {
 }
 
 static GUARDS: RwLock<Guards> = RwLock::new(Guards {
-    protected: BTreeSet::new(),
-    clean: BTreeSet::new(),
-    absent: BTreeSet::new(),
-    covered: BTreeMap::new(),
-    dirty: BTreeSet::new(),
+    protected: PageBits::new(),
+    clean: PageBits::new(),
+    absent: PageBits::new(),
+    covered: PageBits::new(),
+    dirty: PageBits::new(),
     remap_epoch: 0,
     alias: BTreeMap::new(),
     alias_of: BTreeMap::new(),
-    views: BTreeSet::new(),
+    views: PageBits::new(),
     guarded_at: BTreeMap::new(),
     hot: BTreeMap::new(),
 });
@@ -1549,8 +1672,8 @@ fn publish_clean(first: usize, last: usize) {
     }
     let g = guards_read();
     if !g.is_covered(first, last)
-        || g.dirty.range(first..last).next().is_some()
-        || (!g.absent.is_empty() && g.absent.range(first..last).next().is_some())
+        || g.dirty.any(first, last)
+        || g.absent.any(first, last)
     {
         return;
     }
@@ -1711,8 +1834,8 @@ fn guard(start: usize, end: usize) -> Option<(Vec<usize>, Option<PendingNote>)> 
     {
         let g = guards_read();
         if g.is_covered(first, end.div_ceil(BLOCK))
-            && g.dirty.range(first..end.div_ceil(BLOCK)).next().is_none()
-            && (g.absent.is_empty() || g.absent.range(first..end.div_ceil(BLOCK)).next().is_none())
+            && !g.dirty.any(first, end.div_ceil(BLOCK))
+            && !g.absent.any(first, end.div_ceil(BLOCK))
         {
             return Some((Vec::new(), None));
         }
@@ -1730,7 +1853,7 @@ fn guard(start: usize, end: usize) -> Option<(Vec<usize>, Option<PendingNote>)> 
     {
         let mut g = guards_mut();
         if !g.views.contains(&first) {
-            g.views.extend(first..end.div_ceil(BLOCK));
+            g.views.insert_range(first, end.div_ceil(BLOCK));
         }
     }
     Some(guard_view(start, end))
@@ -1746,8 +1869,8 @@ fn guard_view(start: usize, end: usize) -> (Vec<usize>, Option<PendingNote>) {
     {
         let g = guards_read();
         if g.is_covered(first, last)
-            && g.dirty.range(first..last).next().is_none()
-            && (g.absent.is_empty() || g.absent.range(first..last).next().is_none())
+            && !g.dirty.any(first, last)
+            && !g.absent.any(first, last)
         {
             return (Vec::new(), None);
         }
@@ -1758,14 +1881,14 @@ fn guard_view(start: usize, end: usize) -> (Vec<usize>, Option<PendingNote>) {
         if !g.absent.is_empty() {
             let mut newly_committed = Vec::new();
             let mut uncommitted_until = first;
-            for &block in g.absent.range(first..last) {
+            g.absent.for_each(first, last, |block| {
                 if block >= uncommitted_until {
                     uncommitted_until = uncommitted_end(block);
                 }
                 if block >= uncommitted_until {
                     newly_committed.push(block);
                 }
-            }
+            });
             for block in newly_committed {
                 g.absent.remove(&block);
                 g.dirty.insert(block);
@@ -1780,7 +1903,7 @@ fn guard_view(start: usize, end: usize) -> (Vec<usize>, Option<PendingNote>) {
         DIRTY_SCRATCH.with(|cell| {
             let mut dirty = cell.borrow_mut();
             dirty.clear();
-            dirty.extend(g.dirty.range(first..last).copied());
+            g.dirty.for_each(first, last, |block| dirty.push(block));
             for &block in dirty.iter() {
                 if g.absent.contains(&block) || g.clean.contains(&block) {
                     g.dirty.remove(&block);
@@ -1815,7 +1938,8 @@ fn guard_view(start: usize, end: usize) -> (Vec<usize>, Option<PendingNote>) {
     // First-time slow path: establish clean/protected/absent/dirty status for [first, last).
     let mut written = Vec::new();
     let mut run: Option<usize> = None;
-    let clean: Vec<usize> = g.clean.range(first..last).copied().collect();
+    let mut clean: Vec<usize> = Vec::new();
+    g.clean.for_each(first, last, |block| clean.push(block));
     let mut next_clean = 0;
     let mut uncommitted_until = first;
     for block in first..=last {
@@ -1851,7 +1975,7 @@ fn guard_view(start: usize, end: usize) -> (Vec<usize>, Option<PendingNote>) {
             protect(&mut g, from, block);
         }
     }
-    g.mark_covered(first, last);
+    g.covered.insert_range(first, last);
     let pending = PendingNote::acquire_for_pages(&written);
     drop(g);
     (written, pending)
@@ -2077,11 +2201,9 @@ fn protect(g: &mut Guards, from: usize, to: usize) {
     };
     let now = hot().map(|_| std::time::Instant::now());
     let note = |g: &mut Guards, from: usize, to: usize| {
-        g.protected.extend(from..to);
-        g.clean.extend(from..to);
-        for b in from..to {
-            g.dirty.remove(&b);
-        }
+        g.protected.insert_range(from, to);
+        g.clean.insert_range(from, to);
+        g.dirty.clear_range(from, to);
         if let Some(now) = now {
             g.guarded_at.extend((from..to).map(|b| (b, now)));
         }
@@ -2167,7 +2289,7 @@ pub(crate) fn read_only_why(at: usize, len: usize) -> u8 {
         Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
         Err(std::sync::TryLockError::WouldBlock) => return 1,
     };
-    if g.protected.range(first..last).copied().eq(first..last) {
+    if g.protected.all(first, last) {
         return 0;
     }
     // Check if every block is known non-absent title memory (e.g. open for writing
@@ -2376,7 +2498,8 @@ fn open_into(g: &mut Guards, start: usize, end: usize, to_open: &mut Vec<usize>)
         return false;
     }
     let range = first..last;
-    let blocks: Vec<usize> = g.protected.range(range.clone()).copied().collect();
+    let mut blocks: Vec<usize> = Vec::new();
+    g.protected.for_each(first, last, |block| blocks.push(block));
     // Aliases in the range: the guarded blocks whose bytes they show are
     // written as well.
     let shown: Vec<usize> = if g.alias.is_empty() {
@@ -2930,18 +3053,8 @@ fn unguarded(at: usize, len: usize) {
         }
         return;
     }
-    if !g.absent.is_empty() {
-        let absent: Vec<usize> = g.absent.range(range.clone()).copied().collect();
-        for block in absent {
-            g.absent.remove(&block);
-        }
-    }
-    if !g.views.is_empty() {
-        let views: Vec<usize> = g.views.range(range.clone()).copied().collect();
-        for block in views {
-            g.views.remove(&block);
-        }
-    }
+    g.absent.clear_range(first, last);
+    g.views.clear_range(first, last);
     if !g.hot.is_empty() || !g.guarded_at.is_empty() {
         let gone: Vec<usize> = g.hot.range(range.clone()).map(|(&b, _)| b).collect();
         for block in gone {
@@ -2953,7 +3066,8 @@ fn unguarded(at: usize, len: usize) {
         }
     }
     if !g.protected.is_empty() {
-        let blocks: Vec<usize> = g.protected.range(range.clone()).copied().collect();
+        let mut blocks = Vec::new();
+        g.protected.for_each(first, last, |block| blocks.push(block));
         for block in blocks {
             g.protected.remove(&block);
             g.clean.remove(&block);
@@ -3319,6 +3433,139 @@ mod watch_tests {
 
     /// Serializes tests that touch `AHEAD` state or install/exercise `MEM_MAPPED` views.
     static WATCH_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn page_bits_sparse_addresses_and_boundaries() {
+        let mut bits = PageBits::new();
+        let high = ((1usize << 48) - 1) / PAGE;
+        let pages = [0, 1, 63, 64, LEAF_PAGES - 1, LEAF_PAGES, DIR_PAGES - 1, DIR_PAGES, high];
+        for page in pages {
+            bits.insert(page);
+            bits.insert(page);
+            assert!(bits.contains(&page));
+        }
+        assert_eq!(bits.len, pages.len());
+        assert!(!bits.contains(&PAGE_LIMIT));
+        assert!(!bits.all(high, PAGE_LIMIT + 1));
+        assert!(!bits.any(PAGE_LIMIT, usize::MAX));
+        let mut got = Vec::new();
+        bits.for_each(0, PAGE_LIMIT, |b| got.push(b));
+        assert_eq!(got, pages);
+        assert!(bits.remove(&high));
+        assert!(!bits.remove(&high));
+        assert!(!bits.any(DIR_PAGES + 1, PAGE_LIMIT));
+        assert!(bits.contains(&0));
+        bits.clear_range(0, PAGE_LIMIT);
+        assert!(bits.is_empty());
+    }
+
+    #[test]
+    fn page_bits_range_removal_prunes_empty_nodes_after_sparse_churn() {
+        let mut bits = PageBits::new();
+        let node_counts = |bits: &PageBits| {
+            let dirs = bits.roots.iter().flatten();
+            let leaves = dirs.clone().map(|dir| dir.iter().flatten().count()).sum::<usize>();
+            (dirs.count(), leaves)
+        };
+        for page in [1, 65, LEAF_PAGES, DIR_PAGES, PAGE_LIMIT - 1] {
+            bits.insert(page);
+        }
+        assert_eq!(node_counts(&bits), (3, 4));
+        bits.clear_range(1, 2);
+        assert_eq!(node_counts(&bits), (3, 4));
+        assert!(bits.contains(&65));
+        bits.clear_range(65, 66);
+        assert_eq!(node_counts(&bits), (3, 3));
+        bits.drain(LEAF_PAGES, DIR_PAGES + 1, |_| {});
+        assert_eq!(node_counts(&bits), (1, 1));
+        // A fault leaves storage for re-arming. A later remap must reclaim
+        // it even when no bits anywhere remain set.
+        assert!(bits.remove(&(PAGE_LIMIT - 1)));
+        assert!(bits.is_empty());
+        assert_eq!(node_counts(&bits), (1, 1));
+        bits.clear_range(PAGE_LIMIT - 1, PAGE_LIMIT);
+        assert_eq!(node_counts(&bits), (0, 0));
+    }
+
+    #[test]
+    fn page_bits_partial_words_overlap_and_drain() {
+        for edge in [64, LEAF_PAGES, DIR_PAGES, PAGE_LIMIT - 128] {
+            let mut bits = PageBits::new();
+            bits.insert_range(edge - 63, edge + 64);
+            bits.insert_range(edge, edge + 65);
+            assert!(bits.all(edge - 63, edge + 65));
+            assert!(!bits.all(edge - 64, edge + 65));
+            assert!(!bits.any(edge + 65, edge + 66));
+            assert_eq!(bits.len, 128);
+            bits.clear_range(edge - 1, edge + 1);
+            assert!(!bits.any(edge - 1, edge + 1));
+            let mut drained = Vec::new();
+            bits.drain(edge - 3, edge + 64, |b| drained.push(b));
+            assert_eq!(drained, (edge - 3..edge - 1).chain(edge + 1..edge + 64).collect::<Vec<_>>());
+            assert!(bits.all(edge - 63, edge - 3));
+            assert!(bits.contains(&(edge + 64)));
+            assert_eq!(bits.len, 61);
+            bits.insert_range(edge, edge);
+            bits.clear_range(edge + 2, edge);
+            assert!(!bits.any(edge, edge));
+            assert!(bits.all(edge, edge));
+            assert_eq!(bits.len, 61);
+        }
+    }
+
+    #[test]
+    fn page_bits_match_ordered_set() {
+        let mut bits = PageBits::new();
+        let mut reference = std::collections::BTreeSet::new();
+        let mut seed = 0x3c79_ac49_2ba7_b653u64;
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed as usize
+        };
+        let anchors = [0, 64, LEAF_PAGES, DIR_PAGES, 97 * DIR_PAGES, PAGE_LIMIT - 1];
+        for _ in 0..10_000 {
+            let anchor = anchors[next() % anchors.len()];
+            let lo = anchor.saturating_sub(256) + next() % 257;
+            let hi = (lo + next() % 160).min(PAGE_LIMIT);
+            match next() % 6 {
+                0 => {
+                    bits.insert(lo);
+                    reference.insert(lo);
+                }
+                1 => assert_eq!(bits.remove(&lo), reference.remove(&lo)),
+                2 => {
+                    bits.insert_range(lo, hi);
+                    reference.extend(lo..hi);
+                }
+                3 => {
+                    bits.clear_range(lo, hi);
+                    for b in lo..hi {
+                        reference.remove(&b);
+                    }
+                }
+                4 => {
+                    let mut drained = Vec::new();
+                    bits.drain(lo, hi, |b| drained.push(b));
+                    assert_eq!(drained, (lo..hi).filter(|b| reference.remove(b)).collect::<Vec<_>>());
+                }
+                _ => {
+                    let mut got = Vec::new();
+                    bits.for_each(lo, hi, |b| got.push(b));
+                    assert_eq!(got, reference.range(lo..hi).copied().collect::<Vec<_>>());
+                }
+            }
+            assert_eq!(bits.len, reference.len());
+            assert_eq!(bits.contains(&lo), reference.contains(&lo));
+            assert_eq!(bits.any(lo, hi), reference.range(lo..hi).next().is_some());
+            assert_eq!(bits.all(lo, hi), reference.range(lo..hi).copied().eq(lo..hi));
+        }
+        let mut drained = Vec::new();
+        bits.drain(0, PAGE_LIMIT, |b| drained.push(b));
+        assert_eq!(drained, reference.into_iter().collect::<Vec<_>>());
+        assert!(bits.is_empty());
+    }
 
     struct MappedView {
         mapping: windows_sys::Win32::Foundation::HANDLE,

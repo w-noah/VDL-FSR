@@ -55,7 +55,8 @@ const VISIBLE: usize = 10;
 const LABEL_AT: u16 = 2;
 const VALUE_AT: u16 = 28;
 const WHEN_AT: u16 = 43;
-/// Rows of the selected option's description.
+/// Rows of the selected option's description in the panel (tests only).
+#[cfg(test)]
 const ABOUT_ROWS: usize = 3;
 const PAGES: [Page; 2] = [Page::Picture, Page::Untested];
 const CONTROLS_PAGE: usize = 2;
@@ -205,6 +206,7 @@ fn last_control_in(list: &[ControlRow], range: &std::ops::Range<usize>) -> usize
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum NrRow {
+    AntiTrail,
     Enabled,
     Model,
     SmallLayers,
@@ -216,7 +218,9 @@ enum NrRow {
     Passes,
     ResidualIntensity,
     ResidualLimit,
+    ResidualTemporal,
     TemporalStability,
+    OutputSmooth,
     Look,
     LookMode,
     Sharpness,
@@ -231,7 +235,8 @@ enum NrRow {
     Backend,
 }
 
-const NR_ROWS: [NrRow; 24] = [
+const NR_ROWS: [NrRow; 27] = [
+    NrRow::AntiTrail,
     NrRow::Enabled,
     NrRow::Model,
     NrRow::SmallLayers,
@@ -243,7 +248,9 @@ const NR_ROWS: [NrRow; 24] = [
     NrRow::Passes,
     NrRow::ResidualIntensity,
     NrRow::ResidualLimit,
+    NrRow::ResidualTemporal,
     NrRow::TemporalStability,
+    NrRow::OutputSmooth,
     NrRow::Look,
     NrRow::LookMode,
     NrRow::Sharpness,
@@ -270,7 +277,7 @@ const NR_MODEL: [NrChoice; 4] = [
 const NR_SMALL_LAYERS: [NrChoice; 4] = [
     ("auto", "自动（质量）", "Auto (Quality)"),
     ("0", "质量", "Quality"),
-    ("2", "性能", "Performance"),
+    ("2", "均衡", "Balanced"),
     ("3", "超级性能", "Ultra Performance"),
 ];
 const NR_RES_SCALE: [NrChoice; 5] = [
@@ -322,10 +329,21 @@ const NR_RESIDUAL_LIMIT: [NrChoice; 4] = [
     ("0.32", "0.32", "0.32"),
     ("0.50", "0.50", "0.50"),
 ];
-const NR_TEMPORAL_STABILITY: [NrChoice; 4] = [
+const NR_TEMPORAL_STABILITY: [NrChoice; 7] = [
     ("auto", "自动", "Auto"),
+    ("0.00", "关闭（0.00）", "Off (0.00)"),
+    ("0.25", "0.25", "0.25"),
+    ("0.35", "0.35", "0.35"),
     ("0.50", "0.50", "0.50"),
     ("0.65", "0.65", "0.65"),
+    ("0.80", "0.80", "0.80"),
+];
+const NR_OUTPUT_SMOOTH: [NrChoice; 6] = [
+    ("auto", "自动", "Auto"),
+    ("0.00", "关闭（0.00）", "Off (0.00)"),
+    ("0.20", "0.20", "0.20"),
+    ("0.40", "0.40", "0.40"),
+    ("0.60", "0.60", "0.60"),
     ("0.80", "0.80", "0.80"),
 ];
 const NR_ON_OFF: [NrChoice; 2] = [("false", "关", "Off"), ("true", "开", "On")];
@@ -337,7 +355,7 @@ const NR_AUTO_ON_OFF: [NrChoice; 3] = [
 const NR_OPTIMIZED: [NrChoice; 4] = [
     ("auto", "自动（质量）", "Auto (Quality)"),
     ("0", "质量", "Quality"),
-    ("2", "性能", "Performance"),
+    ("2", "均衡", "Balanced"),
     ("3", "超级性能", "Ultra Performance"),
 ];
 const NR_PASSTHROUGH: [NrChoice; 3] = [
@@ -347,19 +365,29 @@ const NR_PASSTHROUGH: [NrChoice; 3] = [
 ];
 const NR_FIXED_PLACEMENT: [NrChoice; 1] = [("", "超分之前", "Before upscaling")];
 const NR_FIXED_BACKEND: [NrChoice; 1] = [("", "Mochizuki", "Mochizuki")];
+const NR_FORCED_OFF: [NrChoice; 1] = [("false", "关", "Off")];
 
 fn nr_choices(row: NrRow) -> &'static [NrChoice] {
     match row {
+        NrRow::AntiTrail => &NR_ON_OFF,
         NrRow::Enabled => &NR_ENABLED,
         NrRow::Model => &NR_MODEL,
         NrRow::SmallLayers => &NR_SMALL_LAYERS,
         NrRow::ResolutionScale => &NR_RES_SCALE,
-        NrRow::FollowInputRes => &NR_AUTO_ON_OFF,
+        NrRow::FollowInputRes => {
+            if super::nr::follow_input_res_allowed() {
+                &NR_AUTO_ON_OFF
+            } else {
+                &NR_FORCED_OFF
+            }
+        }
         NrRow::Intensity => &NR_INTENSITY,
         NrRow::Passes => &NR_PASSES,
         NrRow::ResidualIntensity => &NR_RESIDUAL_INTENSITY,
         NrRow::ResidualLimit => &NR_RESIDUAL_LIMIT,
+        NrRow::ResidualTemporal => &NR_AUTO_ON_OFF,
         NrRow::TemporalStability => &NR_TEMPORAL_STABILITY,
+        NrRow::OutputSmooth => &NR_OUTPUT_SMOOTH,
         NrRow::Style => &NR_STYLE,
         NrRow::Look => &NR_LOOK,
         NrRow::LookMode => &NR_AUTO_ON_OFF,
@@ -375,6 +403,7 @@ fn nr_choices(row: NrRow) -> &'static [NrChoice] {
 
 fn nr_key(row: NrRow) -> Option<&'static str> {
     match row {
+        NrRow::AntiTrail => Some("VdlNrAntiTrail"),
         NrRow::Enabled => Some("Enabled"),
         NrRow::Model => Some("MochiModel"),
         NrRow::SmallLayers => Some("MochiSmallOptimizedLayers"),
@@ -384,7 +413,9 @@ fn nr_key(row: NrRow) -> Option<&'static str> {
         NrRow::Passes => Some("MochiPasses"),
         NrRow::ResidualIntensity => Some("AmdResidualIntensity"),
         NrRow::ResidualLimit => Some("AmdResidualLimit"),
+        NrRow::ResidualTemporal => Some("AmdResidualTemporal"),
         NrRow::TemporalStability => Some("AmdTemporalStability"),
+        NrRow::OutputSmooth => Some("AmdLmxxfOutputSmooth"),
         NrRow::Style => Some("MochiStyle"),
         NrRow::Look => Some("AmdNrLook"),
         NrRow::LookMode => Some("MochiLookMode"),
@@ -405,9 +436,16 @@ fn nr_raw(row: NrRow) -> String {
     if row == NrRow::Enabled {
         return if super::nr::enabled() { "true" } else { "false" }.to_string();
     }
-    nr_key(row)
+    if row == NrRow::FollowInputRes && !super::nr::follow_input_res_allowed() {
+        return "false".to_string();
+    }
+    let raw = nr_key(row)
         .and_then(super::nr::value)
-        .unwrap_or_default()
+        .unwrap_or_default();
+    if row == NrRow::ResolutionScale && raw.trim().is_empty() {
+        return super::nr::DEFAULT_RES_SCALE.to_string();
+    }
+    raw
 }
 
 fn nr_index_of(row: NrRow, raw: &str) -> Option<usize> {
@@ -449,9 +487,43 @@ fn nr_value_text(row: NrRow) -> String {
     }
 }
 
+fn nr_locked_by_anti_trail(row: NrRow) -> bool {
+    matches!(
+        row,
+        NrRow::ResidualTemporal | NrRow::TemporalStability | NrRow::OutputSmooth | NrRow::LookMode
+    ) && super::nr::anti_trail_enabled()
+}
+
 fn nr_row_view(row: NrRow) -> (&'static str, String, &'static str, &'static str) {
     let value = nr_value_text(row);
+    if nr_locked_by_anti_trail(row) {
+        let label = match row {
+            NrRow::ResidualTemporal => ui_lang::t("残差时域", "Residual temporal"),
+            NrRow::TemporalStability => ui_lang::t("时域稳定", "Temporal stability"),
+            NrRow::OutputSmooth => ui_lang::t("输出平滑", "Output smoothing"),
+            NrRow::LookMode => ui_lang::t("NR 观感调整", "Adjust NR look"),
+            _ => "",
+        };
+        return (
+            label,
+            value,
+            ui_lang::t("受抗拖影控制", "Anti-trail locked"),
+            ui_lang::t(
+                "开启抗拖影时 该参数受抗拖影控制 无法更改",
+                "While anti-trail is on, this setting is controlled by anti-trail and cannot be changed.",
+            ),
+        );
+    }
     match row {
+        NrRow::AntiTrail => (
+            ui_lang::t("抗拖影（重启生效）", "Anti-trail (restart)"),
+            value,
+            ui_lang::t("重启生效", "Next start"),
+            ui_lang::t(
+                "仅在开启神经渲染时生效，默认关闭；开启后关闭 NR内部时域/历史混合链/残差时域/时域稳定等参数，并一定程度上带来噪点/闪烁/观感变化或略微小幅度性能下降",
+                "Only applies while Neural Rendering is on; off by default. When enabled, turns off NR internal temporal/history mixing chains, residual temporal, temporal stability and similar parameters, which may cause some noise/flicker/look changes or a slight performance drop.",
+            ),
+        ),
         NrRow::Enabled => (
             ui_lang::t("神经渲染", "Neural Rendering"),
             value,
@@ -475,7 +547,7 @@ fn nr_row_view(row: NrRow) -> (&'static str, String, &'static str, &'static str)
             value,
             ui_lang::t("重启生效", "Next start"),
             ui_lang::t(
-                "仅 Small FP8 优化模型生效：质量最精细，性能/超级性能逐级更快、更省显存。",
+                "仅 Small FP8 优化模型生效：质量最精细，均衡/超级性能逐级更快、更省显存。",
                 "Only for Small FP8 Optimized: Quality is finest; Performance and Ultra are progressively faster and lighter.",
             ),
         ),
@@ -488,15 +560,29 @@ fn nr_row_view(row: NrRow) -> (&'static str, String, &'static str, &'static str)
                 "Mochizuki's internal working resolution (33%-100%); lower is faster and lighter with fewer details.",
             ),
         ),
-        NrRow::FollowInputRes => (
-            ui_lang::t("跟随输入分辨率", "Follow input res"),
-            value,
-            ui_lang::t("重启生效", "Next start"),
-            ui_lang::t(
-                "开启后直接跟随游戏动态分辨率（DRS）输入变化，避免额外缩放；一般保持自动。",
-                "Follows the game's dynamic resolution (DRS) input directly; normally leave on Auto.",
-            ),
-        ),
+        NrRow::FollowInputRes => {
+            if super::nr::follow_input_res_allowed() {
+                (
+                    ui_lang::t("跟随输入分辨率", "Follow input res"),
+                    value,
+                    ui_lang::t("重启生效", "Next start"),
+                    ui_lang::t(
+                        "开启后直接跟随游戏动态分辨率（DRS）输入变化，避免额外缩放；一般保持自动。",
+                        "Follows the game's dynamic resolution (DRS) input directly; normally leave on Auto.",
+                    ),
+                )
+            } else {
+                (
+                    ui_lang::t("跟随输入分辨率", "Follow input res"),
+                    value,
+                    ui_lang::t("重启生效", "Next start"),
+                    ui_lang::t(
+                        "0.6.1 起强制关闭，避免显存不足时双分辨率反复重建；设置环境变量 LARP_NR_FOLLOW_INPUT_RES=1 可开启。",
+                        "Forced off since 0.6.1 to avoid dual-resolution rebuild loops under low VRAM; set LARP_NR_FOLLOW_INPUT_RES=1 to enable.",
+                    ),
+                )
+            }
+        }
         NrRow::Intensity => (
             ui_lang::t("渲染强度", "Intensity"),
             value,
@@ -533,13 +619,31 @@ fn nr_row_view(row: NrRow) -> (&'static str, String, &'static str, &'static str)
                 "Caps residual magnitude; higher adds detail but risks over-sharpening and noise. Default Auto.",
             ),
         ),
+        NrRow::ResidualTemporal => (
+            ui_lang::t("残差时域", "Residual temporal"),
+            value,
+            ui_lang::t("重启生效", "Next start"),
+            ui_lang::t(
+                "NR 残差是否跨帧保留/时域累积；关闭可减少运动拖影，补帧倍率高时建议关闭。",
+                "Whether NR residual is kept across frames (temporal accumulation); off reduces motion trails and is recommended with high frame generation.",
+            ),
+        ),
         NrRow::TemporalStability => (
             ui_lang::t("时域稳定", "Temporal stability"),
             value,
             ui_lang::t("重启生效", "Next start"),
             ui_lang::t(
-                "跨帧稳定性，越高越少闪烁但运动残影更明显；默认自动（约 0.65–0.70）。",
-                "Cross-frame stability: higher reduces shimmer but can add motion trails. Default Auto (~0.65-0.70).",
+                "跨帧稳定性，越高越少闪烁但运动残影更明显；默认自动（约 0.65–0.70），补帧拖影可降 0.35/0.25/关闭。",
+                "Cross-frame stability: higher reduces shimmer but can add motion trails. Default Auto (~0.65-0.70); lower to 0.35/0.25/Off to reduce trails with frame generation.",
+            ),
+        ),
+        NrRow::OutputSmooth => (
+            ui_lang::t("输出平滑", "Output smoothing"),
+            value,
+            ui_lang::t("重启生效", "Next start"),
+            ui_lang::t(
+                "NR 输出与上一帧的平滑混合，越高越稳但拖尾越明显；补帧开启时建议降低或关闭。",
+                "How much NR output is blended with the previous frame; higher is steadier but adds trails, especially with frame generation. Lower or turn off with frame generation.",
             ),
         ),
         NrRow::Style => (
@@ -637,7 +741,7 @@ fn nr_row_view(row: NrRow) -> (&'static str, String, &'static str, &'static str)
             value,
             ui_lang::t("重启生效", "Next start"),
             ui_lang::t(
-                "仅 Full 优化 INT4 模型使用：自动/质量/性能/超级性能，控制量化层精度与速度。",
+                "仅 Full 优化 INT4 模型使用：自动/质量/均衡/超级性能，控制量化层精度与速度。",
                 "Only for the Full Optimized INT4 model: Auto/Quality/Performance/Ultra sets quantized-layer precision and speed.",
             ),
         ),
@@ -672,13 +776,27 @@ fn nr_row_view(row: NrRow) -> (&'static str, String, &'static str, &'static str)
 }
 
 fn apply_nr_choice(s: &mut State, row: NrRow, idx: usize) {
+    if nr_locked_by_anti_trail(row) {
+        s.menu.note = Some(
+            ui_lang::t(
+                "开启抗拖影时 该参数受抗拖影控制 无法更改",
+                "While anti-trail is on, this setting is controlled by anti-trail and cannot be changed.",
+            )
+            .to_string(),
+        );
+        return;
+    }
     if row == NrRow::Enabled {
         let want = idx == 1;
         let state = ui_lang::t(
             if want { "已开启" } else { "已关闭" },
             if want { "on" } else { "off" },
         );
-        s.menu.note = Some(match super::nr::set_enabled(want) {
+        let result = super::nr::set_enabled(want);
+        if result != super::nr::ToggleResult::Unavailable {
+            super::notices::set_nr_enabled(want);
+        }
+        s.menu.note = Some(match result {
             super::nr::ToggleResult::ChangedNow => {
                 if ui_lang::in_english() {
                     format!("Neural rendering {state} (live).")
@@ -707,6 +825,16 @@ fn apply_nr_choice(s: &mut State, row: NrRow, idx: usize) {
         return;
     }
 
+    if row == NrRow::FollowInputRes && !super::nr::follow_input_res_allowed() {
+        s.menu.note = Some(
+            ui_lang::t(
+                "0.6.1 起强制关闭；设置环境变量 LARP_NR_FOLLOW_INPUT_RES=1 可开启。",
+                "Forced off since 0.6.1; set LARP_NR_FOLLOW_INPUT_RES=1 to enable.",
+            )
+            .to_string(),
+        );
+        return;
+    }
     let Some(key) = nr_key(row) else {
         s.menu.note = Some(
             ui_lang::t("此项固定，不需要修改。", "This is fixed and does not need changing.")
@@ -781,7 +909,15 @@ fn act_on_nr(s: &mut State, act: u32) {
         let page = (at / VISIBLE + 1) % pages;
         s.menu.cursor[NR_PAGE] = page * VISIBLE;
     } else if act & CONFIRM != 0 {
-        if nr_choice_count(row) > 1 {
+        if nr_locked_by_anti_trail(row) {
+            s.menu.note = Some(
+                ui_lang::t(
+                    "开启抗拖影时 该参数受抗拖影控制 无法更改",
+                    "While anti-trail is on, this setting is controlled by anti-trail and cannot be changed.",
+                )
+                .to_string(),
+            );
+        } else if nr_choice_count(row) > 1 {
             s.menu.edit = Some(nr_current_idx(row));
         } else {
             apply_nr_choice(s, row, 0);
@@ -1065,6 +1201,7 @@ fn poll(s: &mut State, held: u32, anything: bool, raw_vks: &[u8]) -> bool {
             s.menu.open = true;
             s.menu.swallow = None;
             super::nr::ensure_toggle_key();
+            super::nr::ensure_defaults();
             show(s);
         }
         return true;
@@ -1770,7 +1907,10 @@ fn page_label(page: usize) -> String {
 }
 
 fn about_lines(text: &str) -> Vec<String> {
-    wrap(text, 56).into_iter().take(ABOUT_ROWS).collect()
+    // The console wraps each line to the hint box's pixel width and grows the
+    // box to a second line when one is not enough; keep every line here so a
+    // long description is never cut short.
+    text.lines().map(str::to_string).collect()
 }
 
 fn key_items(items: &[(&str, &str)]) -> Vec<(String, String)> {
@@ -1868,7 +2008,7 @@ fn control_row_view(r: ControlRow) -> (&'static str, String, &'static str, &'sta
             match mnk::vehicle_auto_center_mode() {
                 AutoCenterMode::Off => ui_lang::t("关闭", "off"),
                 AutoCenterMode::Auto => ui_lang::t("自动 (1.5秒)", "auto (1.5 s)"),
-                AutoCenterMode::On => ui_lang::t("开启", "on"),
+                AutoCenterMode::On => ui_lang::t("游戏默认", "stock"),
             }
             .to_owned(),
             if crate::vehicle::auto_center_hook_active() {
@@ -1877,8 +2017,8 @@ fn control_row_view(r: ControlRow) -> (&'static str, String, &'static str, &'sta
                 ui_lang::t("重启生效", "next start")
             },
             ui_lang::t(
-                "载具跟随镜头：自动（鼠标停顿 1.5 秒）、关闭（从不）、开启（原版）。F8 实时切换。",
-                "The camera follows the vehicle: auto (mouse idle 1.5 s), off (never), on (stock). F8 switches.",
+                "载具跟随镜头：自动（鼠标停顿 1.5 秒）、关闭（从不）、游戏默认（原版）。F8 实时切换。",
+                "The camera follows the vehicle: auto (mouse idle 1.5 s), off (never), stock (game default). F8 switches.",
             ),
         ),
         ControlRow::NativeActions => (
@@ -2048,7 +2188,7 @@ fn show_nr(s: &State) {
         status,
         status_tone,
         keys,
-        version: "0.5.0p5".to_string(),
+        version: "0.6.1".to_string(),
         scroll: scroll_of(top, NR_ROWS.len()),
     });
 }
@@ -2160,7 +2300,7 @@ fn show_controls(s: &State) {
         status,
         status_tone,
         keys,
-        version: "0.5.0p5".to_string(),
+        version: "0.6.1".to_string(),
         scroll: scroll_of(top, list.len()),
     });
 }
@@ -2347,7 +2487,7 @@ fn show(s: &mut State) {
         status,
         status_tone,
         keys,
-        version: "0.5.0p5".to_string(),
+        version: "0.6.1".to_string(),
         scroll: scroll_of(range.start, slots.len()),
     });
 }

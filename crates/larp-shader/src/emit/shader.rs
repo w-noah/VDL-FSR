@@ -354,6 +354,8 @@ pub(crate) struct Shader {
     pub m: Module,
     pub t: Types,
     pub pixel: bool,
+    /// A pixel stage translated with the quad-mask variant (`translate_quad_masked`).
+    pub quad_mask: bool,
     pub inputs: Vec<SigElement>,
     pub outputs: Vec<SigElement>,
     /// A mesh shader's per-primitive outputs.
@@ -426,6 +428,9 @@ impl Shader {
 
     pub fn new(pixel: bool) -> Self {
         let mut m = Module::default();
+        if pixel {
+            m.set_pixel_stage();
+        }
         let void = m.void();
         let i1 = m.int(1);
         let i8 = m.int(8);
@@ -455,6 +460,7 @@ impl Shader {
                 res_ret,
             },
             pixel,
+            quad_mask: false,
             inputs: Vec::new(),
             outputs: Vec::new(),
             prims: Vec::new(),
@@ -896,6 +902,13 @@ impl Shader {
         let passes = super::shader_opt() & super::bitcode::opt::MODULE;
         if passes != 0 {
             self.m.optimise(passes);
+            if (self.threads.is_some() || self.pixel)
+                && self.mesh.is_none()
+                && self.geometry.is_none()
+                && passes & super::bitcode::opt::GUARDS != 0
+            {
+                self.m.guard_material_work();
+            }
             let used = self.m.usage();
             for (flag, used) in [
                 (flags::ROVS, used.rovs),
@@ -912,6 +925,9 @@ impl Shader {
             }
             if used.wave_ops {
                 self.flags |= flags::WAVE_OPS;
+            }
+            if self.can_recover_early_depth(&used) && early_depth_recover() {
+                self.flags |= flags::EARLY_DEPTH;
             }
         }
         let mut resources = None;
@@ -1311,6 +1327,18 @@ impl Shader {
     }
 
     /// The user-data buffer's annotation carries its size, known only now.
+    /// Whether early depth testing can be forced safely: a pixel shader with
+    /// no discard, UAV writes, ROVs, depth/stencil/coverage exports, or quad
+    /// mask (the depth test before the shader changes nothing it computes).
+    fn can_recover_early_depth(&self, used: &super::bitcode::opt::Usage) -> bool {
+        self.pixel
+            && !self.quad_mask
+            && !used.discard
+            && !used.uav_writes
+            && !used.rovs
+            && !self.outputs.iter().any(|o| matches!(o.kind, 14 | 17 | 18 | 19 | 20))
+    }
+
     fn fix_user_data_size(&mut self, size: u32) {
         let old = [self.m.i32(13), self.m.i32(u32::MAX)];
         let old = self.m.aggregate(self.t.props, &old);
@@ -1358,6 +1386,12 @@ impl Shader {
         }
         Some(self.m.md_node(list))
     }
+}
+
+/// `LARP_EARLY_DEPTH_RECOVER` (default on; `0`, `off`, `false`, `no` turns it off).
+fn early_depth_recover() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| super::lower::env_switch_on("LARP_EARLY_DEPTH_RECOVER"))
 }
 
 fn program_signature(elements: &[SigElement], input: bool) -> Vec<u8> {

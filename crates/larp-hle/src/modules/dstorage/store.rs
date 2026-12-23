@@ -491,6 +491,12 @@ pub(crate) struct FileId {
 }
 
 impl FileId {
+    /// The file name alone (the retry log's archive and the `.rpf` trailer rule).
+    pub(crate) fn basename(&self) -> Option<&str> {
+        let name = self.path.rsplit(['\\', '/']).next()?;
+        (!name.is_empty()).then_some(name)
+    }
+
     pub(crate) fn of(path: &str, file: &std::fs::File) -> Option<FileId> {
         let meta = file.metadata().ok()?;
         let path: Box<str> = path.to_lowercase().into();

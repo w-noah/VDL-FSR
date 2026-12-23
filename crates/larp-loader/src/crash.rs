@@ -60,6 +60,7 @@ pub fn log_crashes_to(file: std::path::PathBuf) {
     PANIC_HOOK_INSTALLED.call_once(|| {
         let print = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
+            larp_core::logging::flush();
             print(info);
             let bt = if diagnostic_mode()
                 || std::env::var_os("RUST_BACKTRACE").is_some_and(|v| v != "0")
@@ -82,6 +83,7 @@ pub fn log_crashes_to(file: std::path::PathBuf) {
 /// Appends a failure that is not an exception (the host GPU's) to the crash
 /// log, with the title's last debug output, and prints it.
 pub fn log_crash(text: &str) {
+    larp_core::logging::flush();
     let text = format!("{text}\n{}", title_output());
     eprint!("{text}");
     append_to_log(&text);
@@ -480,6 +482,9 @@ unsafe fn thrown(p: &[usize]) -> String {
 /// # Safety
 /// See [`report_unhandled`].
 unsafe fn report(what: &str, info: *const EXCEPTION_POINTERS, to_file: bool) {
+    if to_file {
+        larp_core::logging::wait_drained_lockfree(150);
+    }
     // SAFETY: the system passes valid exception pointers.
     let (record, context) = unsafe { (&*(*info).ExceptionRecord, &*(*info).ContextRecord) };
     let code = record.ExceptionCode;

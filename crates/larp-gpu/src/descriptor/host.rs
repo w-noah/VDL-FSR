@@ -370,7 +370,9 @@ impl HostHeap {
             // it. Under vkd3d-proton that stopped the card (an MMU fault in
             // the draw of PS_DecorationBlend, whose title heap has 128
             // samplers; its breadcrumbs named the draw). The slots past the
-            // title's hold a plain sampler.
+            // title's hold a linear-clamp fallback sampler (#1272): the
+            // title's fallback slots (128..2047, such as decals) expect
+            // linear filtering.
             let size = count.max(SAMPLERS);
             match make(size) {
                 Ok(heap) => {
@@ -528,7 +530,10 @@ impl HostHeap {
         // used-resource entry names) read a wild address. Every slot starts
         // null instead.
         let started = std::time::Instant::now();
-        if let Err(e) = h.fill_null(kind, size) {
+        // Only the title's slots are null-filled: a sampler heap's slots past
+        // them keep the linear-clamp fallback made above (#1272).
+        let fill = if sampler { count } else { size };
+        if let Err(e) = h.fill_null(kind, fill) {
             tracing::warn!(error = %e, "host descriptor heap: its slots not made null");
         }
         tracing::debug!(ms = started.elapsed().as_millis(), "host descriptor heap: its slots made null");

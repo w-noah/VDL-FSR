@@ -303,10 +303,10 @@ pub fn ask(count: u32) -> u32 {
     wanted().1
 }
 
-/// Asks for a generator (1 DLSS, 2 FSR4, 3 XeSS; `None`: the default: FSR4
-/// on RX 9000, XeSS on RX 7000 and older), from any thread at any time;
-/// taken at the title's next present (XeSS is picked up at startup by
-/// [`crate::xefg`]).
+/// Asks for a generator (1 DLSS, 2 FSR4, 3 XeSS; `None`: the default: XeSS,
+/// falling back to FSR4 on RX 9000 when XeSS's runtime files are missing),
+/// from any thread at any time; taken at the title's next present (XeSS is
+/// picked up at startup by [`crate::xefg`]).
 ///
 /// RX 7000 and older cannot use FSR4 frame generation (FSR there is FSR3
 /// frame generation, which has compatibility problems), so they always use
@@ -316,7 +316,7 @@ pub fn ask_generator(which: Option<u32>) {
     let rx9000 = host_rx_9000();
     let mut generator = match which {
         Some(n @ (1..=3)) => n,
-        _ => if rx9000 { 2 } else { 3 },
+        _ => 3,
     };
     if !rx9000 && generator == 2 {
         tracing::warn!(
@@ -2168,6 +2168,9 @@ pub(crate) fn present(
         }
     }
     let step = p.interval / (each + 1);
+    p.meter.slot = step;
+    p.meter.each = each;
+    p.meter.generator = Some(generator);
     for k in 1..each {
         p.waiting.push_back((now + step * k, Shown::Generated(k as usize)));
     }
@@ -2643,6 +2646,11 @@ struct ShownMeter {
     /// picture ([`pacer`]'s anchor), and how many waits for it ended at the cap instead.
     made_after: Vec<u32>,
     capped: u32,
+    /// Target time per shown picture (`interval / (each + 1)`) and what it is
+    /// for, set where the pictures are queued.
+    slot: Duration,
+    each: u32,
+    generator: Option<Generator>,
 }
 
 impl ShownMeter {
@@ -2657,6 +2665,9 @@ impl ShownMeter {
             skipped: 0,
             made_after: Vec::new(),
             capped: 0,
+            slot: Duration::from_micros(16_667),
+            each: 0,
+            generator: None,
         }
     }
 
@@ -2705,12 +2716,10 @@ impl ShownMeter {
             return None;
         }
         let (g, k) = (self.into_generated.len(), self.into_kept.len());
-        let shown = (g + k) as f64 / over.as_secs_f64().max(1e-3);
-        let gen_median = percentile(&mut self.into_generated, 0.5);
-        let kept_median = percentile(&mut self.into_kept, 0.5);
+        let gen_median = crate::fgstats::percentile_ms(&mut self.into_generated, 0.5);
+        let kept_median = crate::fgstats::percentile_ms(&mut self.into_kept, 0.5);
         let mut all: Vec<u32> = self.into_generated.iter().chain(&self.into_kept).copied().collect();
-        let (median, p95, p99, longest) =
-            (percentile(&mut all, 0.5), percentile(&mut all, 0.95), percentile(&mut all, 0.99), percentile(&mut all, 1.0));
+        let gaps = crate::fgstats::summarize(&mut all, over.as_secs_f64(), self.slot.as_secs_f64() * 1000.0)?;
         let waits = self.made_after.len() as u32 + self.capped;
         let made = if waits == 0 {
             String::new()
@@ -2718,27 +2727,20 @@ impl ShownMeter {
             format!(
                 "; the first generated picture made {:.1} ms after the title's present (median), {} of {waits} waits for it \
                  ended at the cap",
-                percentile(&mut self.made_after, 0.5),
+                crate::fgstats::percentile_ms(&mut self.made_after, 0.5),
                 self.capped
             )
         };
+        let name = self.generator.map_or("layer", Generator::name);
         Some(format!(
-            "frame generation shown: {shown:.1} pictures/s ({g} generated, {k} the title's, {} late and left out); \
-             between shown pictures median {median:.1} ms, 95th percentile {p95:.1}, 99th {p99:.1}, longest {longest:.1}; \
+            "FG cadence: {name} {}X, target {:.2} ms/picture; {}; {g} generated, {k} the title's, {} late and left out; \
              median into a generated one {gen_median:.1} ms, into the title's {kept_median:.1} ms{made}",
+            if self.each > 0 { self.each + 1 } else { 0 },
+            self.slot.as_secs_f64() * 1000.0,
+            gaps.describe(),
             self.skipped
         ))
     }
-}
-
-/// The `share` (0..=1) percentile of `v` in ms, in O(n) (`select_nth_unstable`, no sort);
-/// reorders `v`. 0 for none.
-fn percentile(v: &mut [u32], share: f64) -> f64 {
-    if v.is_empty() {
-        return 0.0;
-    }
-    let at = ((v.len() - 1) as f64 * share.clamp(0.0, 1.0)).round() as usize;
-    f64::from(*v.select_nth_unstable(at).1) / 1e3
 }
 
 
@@ -2790,9 +2792,9 @@ fn shown_meter_tells_uneven_pacing_from_even() {
     assert!(off.summary(ms(33)).is_none());
     // Percentiles without sorting.
     let mut v = vec![5000, 1000, 3000, 2000, 4000];
-    assert_eq!(percentile(&mut v, 0.0), 1.0);
-    assert_eq!(percentile(&mut v, 0.5), 3.0);
-    assert_eq!(percentile(&mut v, 1.0), 5.0);
+    assert_eq!(crate::fgstats::percentile_ms(&mut v, 0.0), 1.0);
+    assert_eq!(crate::fgstats::percentile_ms(&mut v, 0.5), 3.0);
+    assert_eq!(crate::fgstats::percentile_ms(&mut v, 1.0), 5.0);
 }
 
 #[cfg(test)]

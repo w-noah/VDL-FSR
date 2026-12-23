@@ -543,21 +543,137 @@ fn views(host: &crate::host::Host) -> Option<&'static Views> {
 }
 
 /// Every picture AMD's swap chain shows, real and generated alike (its present callback):
-/// a line every 5 s with how many a second, the one count of the generated pictures there
-/// is under it (the layer presents only the title's own).
-fn count_shown() {
-    static SINCE: std::sync::Mutex<Option<(std::time::Instant, u32)>> = std::sync::Mutex::new(None);
+/// a line every 5 s in the shared `FG cadence:` form, gaps between shown pictures against
+/// the slot the title's own cadence gives (`real interval / (each + 1)`).
+fn count_shown(generated: bool) {
+    struct Meter {
+        since: std::time::Instant,
+        last: Option<std::time::Instant>,
+        last_real: Option<std::time::Instant>,
+        gaps: Vec<u32>,
+        real_steps: Vec<u32>,
+        shown: u32,
+        generated: u32,
+        /// Title-frame ledger: the title's own picture opens a frame, each
+        /// generated one is measured against its slot `k * slot_us`.
+        frame_start: Option<std::time::Instant>,
+        frame_count: u32,
+        gen_in_frame: u32,
+        slot_us: f64,
+        slot_count: [u32; 6],
+        slot_signed_us: [i64; 6],
+        slot_abs_us: [u64; 6],
+        slot_late: [u32; 6],
+    }
+    static METER: std::sync::Mutex<Option<Meter>> = std::sync::Mutex::new(None);
     let now = std::time::Instant::now();
-    let mut held = SINCE.lock().unwrap_or_else(|e| e.into_inner());
-    let (start, n) = held.get_or_insert((now, 0));
-    *n += 1;
-    let seconds = now.duration_since(*start).as_secs_f64();
+    let mut held = METER.lock().unwrap_or_else(|e| e.into_inner());
+    let m = held.get_or_insert_with(|| Meter {
+        since: now,
+        last: None,
+        last_real: None,
+        gaps: Vec::new(),
+        real_steps: Vec::new(),
+        shown: 0,
+        generated: 0,
+        frame_start: None,
+        frame_count: 0,
+        gen_in_frame: 0,
+        slot_us: 0.0,
+        slot_count: [0; 6],
+        slot_signed_us: [0; 6],
+        slot_abs_us: [0; 6],
+        slot_late: [0; 6],
+    });
+    m.shown += 1;
+    if generated {
+        m.generated += 1;
+    }
+    if let Some(last) = m.last {
+        let us = now.saturating_duration_since(last).as_micros().min(u128::from(u32::MAX)) as u32;
+        m.gaps.push(us);
+    }
+    m.last = Some(now);
+    if !generated {
+        if let Some(real) = m.last_real {
+            let step_us = now.saturating_duration_since(real).as_micros().min(u128::from(u32::MAX)) as u32;
+            m.real_steps.push(step_us);
+            let each = crate::dlssfg::generated_each().max(1);
+            m.slot_us = f64::from(step_us) / f64::from(each + 1);
+        }
+        m.last_real = Some(now);
+        m.frame_start = Some(now);
+        m.gen_in_frame = 0;
+        m.frame_count += 1;
+        m.slot_count[0] += 1;
+    } else {
+        m.gen_in_frame += 1;
+        let k = m.gen_in_frame.min(5) as usize;
+        m.slot_count[k] += 1;
+        if let Some(start) = m.frame_start
+            && m.slot_us > 0.0
+        {
+            let offset = now.saturating_duration_since(start).as_micros() as f64;
+            let dev = offset - k as f64 * m.slot_us;
+            m.slot_signed_us[k] += dev as i64;
+            m.slot_abs_us[k] += dev.abs() as u64;
+            if dev.abs() > m.slot_us / 2.0 {
+                m.slot_late[k] += 1;
+            }
+        }
+    }
+    let seconds = now.duration_since(m.since).as_secs_f64();
     if seconds >= 5.0 {
-        tracing::info!(
-            "FSR frame generation: AMD's swap chain showed {:.1} pictures a second (real and generated)",
-            f64::from(*n) / seconds
-        );
-        *held = Some((now, 0));
+        let each = crate::dlssfg::generated_each().max(1);
+        let target_ms = if m.real_steps.is_empty() {
+            0.0
+        } else {
+            crate::fgstats::percentile_ms(&mut m.real_steps, 0.5) / f64::from(each + 1)
+        };
+        if let Some(gaps) = crate::fgstats::summarize(&mut m.gaps, seconds, target_ms) {
+            let mut slots = String::new();
+            let mut gen_shown = 0u32;
+            for k in 1..=(each as usize).min(5) {
+                gen_shown += m.slot_count[k];
+                if m.slot_count[k] > 0 {
+                    let n = f64::from(m.slot_count[k]);
+                    let signed = m.slot_signed_us[k] as f64 / n / 1e3;
+                    let mean = m.slot_abs_us[k] as f64 / n / 1e3;
+                    slots.push_str(&format!(" k{k} {:+.2}/abs {:.2}ms/{}late", signed, mean, m.slot_late[k]));
+                }
+            }
+            tracing::info!(
+                "FG cadence: FSR {}X, target {:.2} ms/picture; {}; title frames {} (real {}, generated {} of {}); slot error signed/abs/late (late > half slot):{}; {} generated of {} shown",
+                each + 1,
+                target_ms,
+                gaps.describe(),
+                m.frame_count,
+                m.slot_count[0],
+                gen_shown,
+                m.frame_count * each,
+                slots,
+                m.generated,
+                m.shown
+            );
+        }
+        let (last, last_real, frame_start, slot_us) = (m.last, m.last_real, m.frame_start, m.slot_us);
+        *m = Meter {
+            since: now,
+            last,
+            last_real,
+            gaps: Vec::new(),
+            real_steps: Vec::new(),
+            shown: 0,
+            generated: 0,
+            frame_start,
+            frame_count: 0,
+            gen_in_frame: 0,
+            slot_us,
+            slot_count: [0; 6],
+            slot_signed_us: [0; 6],
+            slot_abs_us: [0; 6],
+            slot_late: [0; 6],
+        };
     }
 }
 
@@ -567,10 +683,10 @@ fn count_shown() {
 /// swap chain copies the picture as it is.
 unsafe extern "C" fn present_callback(params: *mut PresentParams, _context: *mut c_void) -> u32 {
     use windows::Win32::Graphics::Direct3D12::*;
-    count_shown();
-    let Some(host) = crate::host::host() else { return ffx::ERROR };
     // SAFETY: the runtime's description, live through the call.
     let p = unsafe { &*params };
+    count_shown(p.generated);
+    let Some(host) = crate::host::host() else { return ffx::ERROR };
     // The performance panel counts the pictures shown: the layer's own
     // present counts the title's picture, and the generated pictures AMD's
     // swap chain shows add one each here (so F9 shows the 2x rate, as AMD's

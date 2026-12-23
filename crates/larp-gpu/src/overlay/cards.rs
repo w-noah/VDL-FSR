@@ -75,6 +75,7 @@ fn perf_bar(card: &PerfCard, look: Look) -> Picture {
     let low_dot = low.map_or(DIM, |l| l.dot);
     let low_colour = if low_value == "-" { DIM } else { TEXT };
     let nr_dot = if card.nr_running { GREEN } else { DIM };
+    let nr_colour = if card.nr_running { GREEN } else { [0xa5, 0xab, 0xb4] };
     // Measure each cluster so the strip hugs its content.
     let hitch = card.lows.get(1);
     let hitch_label = hitch.map_or(String::new(), |l| l.label.clone());
@@ -101,7 +102,7 @@ fn perf_bar(card: &PerfCard, look: Look) -> Picture {
     } else {
         0.0
     };
-    let w_nr = 8.0;
+    let w_nr = 10.0 + tw("NR", 0);
     const PAD: f32 = 14.0;
     const GAP: f32 = 20.0;
     let clusters = [w_fps, w_ms, w_spark, w_low, w_hitch, w_nr];
@@ -185,11 +186,12 @@ fn perf_bar(card: &PerfCard, look: Look) -> Picture {
         label(&mut c, hx, y0, &hitch_value, op(TEXT), 0);
         x += w_hitch;
     }
-    // Neural Rendering: one dot, lit while it runs.
+    // Neural Rendering: dot lit while it runs, with its short label.
     x += GAP;
     sep(&mut c, x - GAP / 2.0);
     c.circle(x + 2.0, h / 2.0, 2.8, rgba([0, 0, 0], 0.5));
     c.circle(x + 2.0, h / 2.0, 2.1, op(nr_dot));
+    label(&mut c, x + 10.0, y0, "NR", op(nr_colour), 0);
     c.into_picture()
 }
 
@@ -440,11 +442,27 @@ fn perf_full(card: &PerfCard, look: Look) -> Picture {
     c.rect(20.0, dy, w - 16.0, dy + 1.0, rgba(WHITE, 0.10));
     // Device section.
     section_head(&mut c, 20.0, layout.device_head, crate::ui_lang::t("设备", "Device"));
+    // Bars start after the widest label (English "Busiest thread" is wider
+    // than the old fixed 74 px column) and end before the widest value.
+    let bar_label_w = card
+        .device
+        .iter()
+        .filter(|r| r.bar.is_some())
+        .map(|r| Canvas::text_width(&r.label, 0))
+        .fold(0.0f32, f32::max);
+    let bar_value_w = card
+        .device
+        .iter()
+        .filter(|r| r.bar.is_some())
+        .map(|r| Canvas::text_width(&r.value, 0))
+        .fold(0.0f32, f32::max);
+    let bar_tx0 = (20.0 + bar_label_w + 10.0).max(74.0);
+    let bar_tx1 = (w - 16.0 - bar_value_w - 10.0).max(bar_tx0 + 60.0).min(w - 16.0);
     for (i, row) in card.device.iter().enumerate() {
         let y = layout.device_y0 + i as f32 * FULL_ROW_H;
         c.text(20.0, y + 2.0, &row.label, op(MUTED), 0);
         if let Some((frac, colour)) = row.bar {
-            let (tx0, tx1) = (74.0, w - 172.0);
+            let (tx0, tx1) = (bar_tx0, bar_tx1);
             let (ty0, ty1) = (y + 8.5, y + 13.5);
             c.round_rect(tx0, ty0, tx1, ty1, 2.5, rgba(WHITE, 0.10));
             let fill = (frac.clamp(0.0, 1.0) * (tx1 - tx0)).max(0.0);
@@ -567,6 +585,10 @@ const SLIDER_X1: f32 = 850.0;
 const SLIDER_RESET_X: f32 = 858.0;
 const HINT_Y: f32 = 424.0;
 const HINT_H: f32 = 28.0;
+/// One more line of the selected row's hint (its cell height at tier 0).
+const HINT_LINE_H: f32 = 18.0;
+/// The most lines the hint box grows to; longer descriptions are clipped.
+const MAX_HINT_LINES: usize = 3;
 const KEYBAR_Y: f32 = 518.0;
 
 /// The slider's synthetic grid columns, matching `larp-hle`'s FOV slider
@@ -619,6 +641,79 @@ pub(crate) fn slider_column_at(view: &MenuView, lx: f32, ly: f32, dragging: bool
     Some(SLIDER_START_COL + frac * (SLIDER_END_COL - SLIDER_START_COL))
 }
 
+/// Wraps `text` to `first` logical pixels on its first line and `rest` on the
+/// lines after it, keeping `{...}` inline keycaps whole and ASCII words
+/// together where they fit. An empty text has no lines.
+fn wrap_hint(text: &str, first: f32, rest: f32) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    let mut cur_w = 0.0f32;
+    let mut max_w = first;
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\n' {
+            lines.push(std::mem::take(&mut cur));
+            cur_w = 0.0;
+            max_w = rest;
+            continue;
+        }
+        let is_word = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '%' | '_' | '-' | '/' | ':' | '+');
+        let token: String = if c == '{' {
+            let mut t = String::from(c);
+            for d in chars.by_ref() {
+                t.push(d);
+                if d == '}' {
+                    break;
+                }
+            }
+            t
+        } else if is_word(c) {
+            let mut t = String::from(c);
+            while let Some(&d) = chars.peek() {
+                if is_word(d) {
+                    t.push(d);
+                    chars.next();
+                } else {
+                    break;
+                }
+            }
+            t
+        } else {
+            c.to_string()
+        };
+        let w = if token.len() >= 2 && token.starts_with('{') && token.ends_with('}') {
+            Canvas::text_width(&token[1..token.len() - 1], 0) + 12.0
+        } else {
+            Canvas::text_width(&token, 0)
+        };
+        if token == " " {
+            if cur.is_empty() {
+                continue;
+            }
+            if cur_w + w > max_w {
+                lines.push(std::mem::take(&mut cur));
+                cur_w = 0.0;
+                max_w = rest;
+                continue;
+            }
+            cur.push(' ');
+            cur_w += w;
+            continue;
+        }
+        if !cur.is_empty() && cur_w + w > max_w + 0.001 {
+            lines.push(std::mem::take(&mut cur));
+            cur_w = 0.0;
+            max_w = rest;
+        }
+        cur.push_str(&token);
+        cur_w += w;
+    }
+    if !cur.is_empty() || lines.is_empty() {
+        lines.push(cur);
+    }
+    lines
+}
+
 /// Draws the F10 console at `look`'s scale.
 pub(crate) fn raster_menu(view: &MenuView, look: Look) -> Picture {
     let mut c = Canvas::new(MENU_W, MENU_H, look.scale);
@@ -637,7 +732,7 @@ pub(crate) fn raster_menu(view: &MenuView, look: Look) -> Picture {
     c.text(30.0, 29.0, ">", op(WHITE), 3);
     c.rect(38.0, 46.0, 50.0, 48.5, op(WHITE));
     c.text(66.0, 20.0, "VDL-FSR", op(TEXT), 3);
-    c.text(66.0, 44.0, "AMD UI · 0.5.0p5", op(DIM), 2);
+    c.text(66.0, 44.0, "AMD UI · 0.6.1", op(DIM), 2);
     // GAME badge and caption.
     let game = "GAME";
     let gw = Canvas::text_width(game, 2) + 12.0;
@@ -694,26 +789,51 @@ pub(crate) fn raster_menu(view: &MenuView, look: Look) -> Picture {
     for (i, row) in view.rows.iter().take(VISIBLE_ROWS).enumerate() {
         draw_row(&mut c, row, ROWS_Y + i as f32 * ROW_H);
     }
-    // The selected row's one-line hint, with its name ahead of the text.
+    // The selected row's hint, with its name ahead of the description. A
+    // description that does not fit on one line continues on the next line
+    // inside the hint box, which grows to hold it.
     let (hx0, hx1) = (CONTENT_X - 8.0, CONTENT_R + 6.0);
-    c.round_rect(hx0, HINT_Y, hx1, HINT_Y + HINT_H, 5.0, rgba([0, 0, 0], 0.22));
-    c.stroke_round_rect(hx0, HINT_Y, hx1, HINT_Y + HINT_H, 5.0, 1.0, rgba(WHITE, 0.10));
-    c.round_rect(hx0, HINT_Y + 1.0, hx0 + 3.0, HINT_Y + HINT_H - 1.0, 1.5, op(RED));
     let text_y = HINT_Y + 7.0;
-    let mut x = c.text(hx0 + 14.0, text_y, &view.about_lead, op(TEXT), 0) + 6.0;
-    if let Some(line) = view.about.first() {
+    let text_x0 = hx0 + 14.0;
+    let text_x1 = hx1 - 10.0;
+    let lead_w = Canvas::text_width(&view.about_lead, 0);
+    let dot_w = Canvas::text_width("·", 0);
+    let first_w = (text_x1 - (text_x0 + lead_w + 6.0 + dot_w + 8.0)).max(48.0);
+    let rest_w = (text_x1 - text_x0).max(48.0);
+    let full = view.about.join(" ");
+    let wrapped = wrap_hint(&full, first_w, rest_w);
+    let lines = wrapped.len().clamp(1, MAX_HINT_LINES);
+    let hint_h = HINT_H + (lines - 1) as f32 * HINT_LINE_H;
+    c.round_rect(hx0, HINT_Y, hx1, HINT_Y + hint_h, 5.0, rgba([0, 0, 0], 0.22));
+    c.stroke_round_rect(hx0, HINT_Y, hx1, HINT_Y + hint_h, 5.0, 1.0, rgba(WHITE, 0.10));
+    c.round_rect(hx0, HINT_Y + 1.0, hx0 + 3.0, HINT_Y + hint_h - 1.0, 1.5, op(RED));
+    let mut x = c.text(text_x0, text_y, &view.about_lead, op(TEXT), 0) + 6.0;
+    if !wrapped.is_empty() {
         x = c.text(x, text_y, "·", op(DIM), 0) + 8.0;
         c.rich_text(
             x,
             text_y,
-            line,
+            &wrapped[0],
             op(BODY),
             0,
-            hx1 - 10.0,
+            text_x1,
             rgba(WHITE, 0.10),
             rgba(WHITE, 0.28),
             op(TEXT),
         );
+        for (i, line) in wrapped.iter().enumerate().skip(1).take(lines - 1) {
+            c.rich_text(
+                text_x0,
+                text_y + i as f32 * HINT_LINE_H,
+                line,
+                op(BODY),
+                0,
+                text_x1,
+                rgba(WHITE, 0.10),
+                rgba(WHITE, 0.28),
+                op(TEXT),
+            );
+        }
     }
     // What the dots at the right edge of each row mean, in the rail's foot.
     c.rect(20.0, 440.0, RAIL_W - 20.0, 441.0, rgba(WHITE, 0.08));
@@ -723,7 +843,7 @@ pub(crate) fn raster_menu(view: &MenuView, look: Look) -> Picture {
     c.text(36.0, 472.0, crate::ui_lang::t("黄色=需重启", "amber = next start"), op(MUTED), 0);
     // A note under the hint (a failed save, a key being waited for).
     if !view.status.is_empty() {
-        let sy = HINT_Y + HINT_H + 12.0;
+        let sy = HINT_Y + hint_h + 8.0;
         let status_rgb = tone_colour(view.status_tone);
         c.circle(CONTENT_X + 3.0, sy + 5.0, 2.1, op(status_rgb));
         c.text_clipped(CONTENT_X + 11.0, sy, &view.status, op(status_rgb), 0, CONTENT_R);

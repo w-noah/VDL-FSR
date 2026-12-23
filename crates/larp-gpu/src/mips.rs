@@ -2174,13 +2174,16 @@ const SMALL_KEPT_BYTES: u64 = 256 << 10;
 /// `LARP_SMART_TRIM=1`: under card-memory pressure [`Store::trim`] frees at
 /// most `max(heaps / 4, 256 MiB)` at a look (never more than asked), so one
 /// spike does not drop every kept texture, and textures of 256 KiB or less
-/// are dropped last. Off by default. (From the jaxe fork, GPL-3.0-or-later.)
+/// are dropped last. On by default on an RX 9000 (RDNA 4) card, off elsewhere;
+/// `LARP_SMART_TRIM=0` turns it off. (From the jaxe fork, GPL-3.0-or-later.)
 fn smart_trim() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let on = parse_switch(std::env::var("LARP_SMART_TRIM").ok().as_deref());
+        let rdna4 = crate::host::host_is_rdna4();
+        let on = switch_or(std::env::var("LARP_SMART_TRIM").ok().as_deref(), rdna4);
         if on {
             tracing::info!(
+                rdna4_default = rdna4,
                 "kept mip levels: trim goal capped at max(heaps/4, 256 MB), textures <= 256 KB dropped last (LARP_SMART_TRIM)"
             );
         }
@@ -2188,8 +2191,13 @@ fn smart_trim() -> bool {
     })
 }
 
-fn parse_switch(value: Option<&str>) -> bool {
-    value.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true"))
+/// A switch variable's value, or `default` when unset or empty: an on word
+/// turns it on, any other value off.
+fn switch_or(value: Option<&str>, default: bool) -> bool {
+    match value.map(str::trim) {
+        None | Some("") => default,
+        Some(v) => matches!(v.to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes"),
+    }
 }
 
 /// The free space [`Store::trim`] makes for `asked`: with `smart`, at most
@@ -2240,7 +2248,8 @@ impl ViewResidencyConfig {
 /// before the card asks, while coarse levels (`LARP_VIEW_KEEP_LEVELS`,
 /// default 2, 0..=4 bands), probe and volume textures and small textures
 /// stay for an instant turn back. A texture brought back from the kept side
-/// doubles its grace (up to 4x). Off by default. (From the jaxe fork,
+/// doubles its grace (up to 4x). On by default on an RX 9000 (RDNA 4) card,
+/// off elsewhere; `LARP_VIEW_RESIDENCY=0` turns it off. (From the jaxe fork,
 /// GPL-3.0-or-later.)
 fn view_residency() -> ViewResidencyConfig {
     static CFG: OnceLock<ViewResidencyConfig> = OnceLock::new();
@@ -2263,7 +2272,7 @@ fn view_residency() -> ViewResidencyConfig {
 
 fn parse_view_residency(enabled: Option<&str>, unseen: Option<&str>, keep_levels: Option<&str>) -> ViewResidencyConfig {
     ViewResidencyConfig {
-        enabled: parse_switch(enabled),
+        enabled: switch_or(enabled, crate::host::host_is_rdna4()),
         unseen_frames: unseen
             .and_then(|v| v.trim().parse::<u64>().ok())
             .map_or(DEFAULT_VIEW_UNSEEN_FRAMES, |n| n.clamp(1, MAX_VIEW_UNSEEN_FRAMES)),
@@ -2328,6 +2337,21 @@ mod kept_tier_tests {
         assert_eq!(smart_trim_goal(4 << 30, 8 << 30, true), 2 << 30);
         assert_eq!(smart_trim_goal(4 << 30, 64 << 20, true), SMART_TRIM_FLOOR);
         assert_eq!(smart_trim_goal(64 << 20, 8 << 30, true), 64 << 20);
+    }
+
+    #[test]
+    fn memory_tuning_switches_default_only_when_unset() {
+        assert!(switch_or(None, true));
+        assert!(!switch_or(None, false));
+        assert!(switch_or(Some(""), true));
+        assert!(!switch_or(Some(" 0 "), true));
+        assert!(!switch_or(Some("off"), true));
+        assert!(switch_or(Some("1"), false));
+        assert!(switch_or(Some("ON"), false));
+        assert!(switch_or(Some("true"), false));
+        assert!(!switch_or(Some("auto"), true));
+        // Without an RDNA 4 host the unset default stays off (as the tests run).
+        assert!(!parse_view_residency(None, None, None).enabled);
     }
 
     #[test]

@@ -13,6 +13,7 @@ mod inspect;
 mod mips;
 mod mods;
 mod pieces;
+mod record_room;
 mod run;
 mod shader;
 mod subrender;
@@ -230,7 +231,7 @@ fn main() -> Result<()> {
     larp_tracy::thread_name("larp-main");
     larp_tracy::wait_for_profiler();
     let cli = Cli::parse();
-    match cli.command {
+    let result = match cli.command {
         Command::Inspect {
             file,
             imports,
@@ -294,7 +295,9 @@ fn main() -> Result<()> {
         }
         Command::Config => show_config(),
         Command::Nvprofile => std::process::exit(larp_hle::nvprofile::command()),
-    }
+    };
+    larp_core::logging::shutdown();
+    result
 }
 
 fn show_config() -> Result<()> {

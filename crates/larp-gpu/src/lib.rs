@@ -73,6 +73,7 @@ mod xepacing;
 mod xeunlock;
 mod fsrfg;
 mod fgcadence;
+mod fgstats;
 mod fgspeed;
 pub mod capture;
 pub mod console;

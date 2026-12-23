@@ -1935,7 +1935,7 @@ fn raster_console(panel: &Panel, look: Look) -> Picture {
     put(&mut pixels, brand_x, tile_y + 9, "VDL-FSR", p.fg, 1);
     let version_y = tile_y + tile + 8;
     put(&mut pixels, sx + pad, version_y, "AURORA UI", p.fg_muted, 1);
-    put(&mut pixels, sx + pad, version_y + 18, "0.5.0p5", p.fg_subtle, 1);
+    put(&mut pixels, sx + pad, version_y + 18, "0.6.1", p.fg_subtle, 1);
     let divider_y = version_y + 42;
     fill(
         &mut pixels,

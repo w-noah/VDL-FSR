@@ -261,10 +261,11 @@ function nativeAvailable(): boolean {
 function displayChoice(key: string): string {
   const value = settingValue(key)
   if (key === 'frame_generator') {
-    if (state.hardwarePending) return value === 'xess' ? 'xess' : 'fsr4'
+    // XeSS is the default; an explicit FSR4 choice stays FSR4 on RX 9000.
+    if (state.hardwarePending) return value === 'fsr4' ? 'fsr4' : 'xess'
     // RX 7000 and older cannot run FSR4 frame generation; they use XeSS.
     if (!isRx9000()) return 'xess'
-    return value === 'xess' ? 'xess' : 'fsr4'
+    return value === 'fsr4' ? 'fsr4' : 'xess'
   }
   // FSR frame generation tops out at 2x; higher XeSS-only choices fall back to it.
   if (key === 'frame_generation' && (value === '3x' || value === '4x' || value === '6x') && displayChoice('frame_generator') !== 'xess') return '2x'
