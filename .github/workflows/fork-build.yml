@@ -77,12 +77,12 @@ jobs:
         shell: powershell
         run: ./scripts/build-release.ps1 -SkipInstaller -ShaderPack $env:SHADER_PACK -PipelinesList $env:PIPELINES_LIST
 
-      - name: 改名（资产名带 0.5.0p5-ds.1）
+      - name: 改名（资产名带 0.6.1-ds.1）
         shell: pwsh
         run: |
           $zip = Get-ChildItem dist -Filter *.zip | Select-Object -First 1
           if (-not $zip) { throw 'no zip in dist' }
-          Rename-Item $zip.FullName 'VDL-FSR-0.5.0p5-ds.1-win64.zip'
+          Rename-Item $zip.FullName 'VDL-FSR-0.6.1-ds.1-win64.zip'
           Get-ChildItem dist | Select-Object Name, Length
 
       - uses: actions/upload-artifact@v4
